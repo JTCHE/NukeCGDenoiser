@@ -313,7 +313,7 @@ $generator = Get-VsGenerator -CMakeExe $cmakeExe -Major $vs.Major
 if ($generator) {
     Write-Host "Generator      : $generator"
     Write-Host 'Configuring...'
-    & $cmakeExe -B $BuildDir -G $generator -DCMAKE_GENERATOR_INSTANCE="$($vs.Path)" -DOIDN_ROOT="$oidnRoot" -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
+    & $cmakeExe -B $BuildDir -G $generator -DCMAKE_GENERATOR_INSTANCE="$($vs.Path)" -DOIDN_ROOT="$oidnRoot" -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
     if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
     Write-Host 'Building...'
@@ -327,7 +327,7 @@ if ($generator) {
     Write-Host 'Generator      : NMake Makefiles (no Visual Studio generator for this VS in this CMake)'
     Import-VcVars -VsPath $vs.Path
     Write-Host 'Configuring...'
-    & $cmakeExe -B $nmakeDir -G 'NMake Makefiles' -DCMAKE_BUILD_TYPE=Release -DOIDN_ROOT="$oidnRoot" -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
+    & $cmakeExe -B $nmakeDir -G 'NMake Makefiles' -DCMAKE_BUILD_TYPE=Release -DOIDN_ROOT="$oidnRoot" -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
     if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
     Write-Host 'Building...'

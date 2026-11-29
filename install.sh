@@ -162,7 +162,7 @@ echo "OIDN           : $OIDN_ROOT"
 echo 'Configuring...'
 cmake -B "$BUILD_DIR" -S "$SCRIPT_DIR" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
-    -DOIDN_ROOT="$OIDN_ROOT" -DCMAKE_PREFIX_PATH="$NUKE_SDK" >/dev/null
+    -DOIDN_ROOT="$OIDN_ROOT" -UNuke_DIR -DCMAKE_PREFIX_PATH="$NUKE_SDK" >/dev/null
 
 echo 'Building...'
 cmake --build "$BUILD_DIR" --config Release -j
