@@ -83,6 +83,10 @@ DenoiserIop::DenoiserIop(Node *node) : PlanarIop(node)
 	m_albedoChannels = ChannelSet();
 	m_normalChannels = ChannelSet();
 	m_motionChannels = ChannelSet();
+	m_albedoUserSet = false;
+	m_normalUserSet = false;
+	m_motionUserSet = false;
+	m_autoDetecting = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +300,13 @@ void DenoiserIop::knobs(Knob_Callback f)
 			   "negation.\n\n"
 			   "Set to 'none' to disable temporal denoising.");
 
+	Bool_knob(f, &m_albedoUserSet, "albedo_layer_user_set", "");
+	SetFlags(f, Knob::INVISIBLE);
+	Bool_knob(f, &m_normalUserSet, "normal_layer_user_set", "");
+	SetFlags(f, Knob::INVISIBLE);
+	Bool_knob(f, &m_motionUserSet, "motion_layer_user_set", "");
+	SetFlags(f, Knob::INVISIBLE);
+
 	Int_knob(f, &m_temporalRadius, "temporal_radius", "Frames each side");
 	SetFlags(f, Knob::EARLY_STORE); // also read by split_input()
 	SetRange(f, kMinTemporalRadius, kMaxTemporalRadius);
@@ -336,6 +347,13 @@ int DenoiserIop::knob_changed(Knob *k)
 		knob("maxmem")->enable(isCPU);
 		return 1;
 	}
+	if (!m_autoDetecting &&
+		(k->is("albedo_layer") || k->is("normal_layer") || k->is("motion_layer")))
+	{
+		const std::string flagName = std::string(k->name()) + "_user_set";
+		knob(flagName.c_str())->set_value(1);
+		return 1;
+	}
 	if (k == &Knob::inputChange || k == &Knob::showPanel)
 	{
 		autoDetectAOVs();
@@ -365,22 +383,24 @@ void DenoiserIop::autoDetectAOVs()
 	const bool hasAlbedoInput = (node_inputs() > 1 && input(1) != nullptr);
 	const bool hasNormalInput = (node_inputs() > 2 && input(2) != nullptr);
 
+	m_autoDetecting = true;
 	ChannelSet match;
-	if (!hasAlbedoInput && m_albedoChannels.size() == 0 &&
+	if (!hasAlbedoInput && !m_albedoUserSet && m_albedoChannels.size() == 0 &&
 		findLayer(available, exclude, AovKind::Albedo, match))
 	{
 		knob("albedo_layer")->set_text(getLayerName(match.first()));
 	}
-	if (!hasNormalInput && m_normalChannels.size() == 0 &&
+	if (!hasNormalInput && !m_normalUserSet && m_normalChannels.size() == 0 &&
 		findLayer(available, exclude, AovKind::Normal, match))
 	{
 		knob("normal_layer")->set_text(getLayerName(match.first()));
 	}
-	if (m_motionChannels.size() == 0 &&
+	if (!m_motionUserSet && m_motionChannels.size() == 0 &&
 		findLayer(available, exclude, AovKind::Motion, match))
 	{
 		knob("motion_layer")->set_text(getLayerName(match.first()));
 	}
+	m_autoDetecting = false;
 }
 
 const char *DenoiserIop::input_label(int n, char *) const

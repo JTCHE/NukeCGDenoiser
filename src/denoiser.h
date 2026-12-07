@@ -84,6 +84,15 @@ private:
 	ChannelSet m_normalChannels;
 	ChannelSet m_motionChannels;
 
+	// Set once the user picks a layer by hand, saved with the script. Auto-detect
+	// never touches a picker whose flag is set, so a deliberate "none" survives.
+	bool m_albedoUserSet;
+	bool m_normalUserSet;
+	bool m_motionUserSet;
+	// True while autoDetectAOVs() writes the pickers, so knob_changed() does not
+	// mistake its writes for user choices.
+	bool m_autoDetecting;
+
 	// --- temporal state, single owner of these rules ---------------------
 	// The clamped radius. Never read m_temporalRadius directly.
 	int temporalRadius() const;
