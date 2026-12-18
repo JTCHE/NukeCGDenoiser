@@ -19,7 +19,7 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DependenciesOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($file in 'build/deps/oidn-2.1.0/include/OpenImageDenoise/oidn.hpp',
+          foreach ($file in 'build/deps/oidn-*/include/OpenImageDenoise/oidn.hpp',
                             'build/deps/optix-dev-9.1.0/include/optix.h',
                             'build/deps/cuda-headers/include/cuda.h') {
             if (-not (Test-Path $file)) { throw "missing $file" }
