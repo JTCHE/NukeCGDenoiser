@@ -22,6 +22,8 @@ install Build Tools without prompting. `-NukeUserDir` installs elsewhere (tests)
 headers (NVIDIA/optix-dev tag) and `cuda.h` (CUDA runtime wheel, SHA-256 pinned); never
 commit them (NVIDIA SDK licence). Zips unpack with `tar.exe`, never `Expand-Archive`:
 Windows PowerShell 5.1 started from PowerShell 7 loads 7's Archive module and fails.
+The script also drops PowerShell 7 module folders from `PSModulePath` in 5.1: 5.1 started from
+git bash inherits them and then Get-FileHash is not recognized.
 
 Install checks: `.github/workflows/install-check.yml` (no Nuke: parse + dependency fetch in
 both PowerShells and the web bootstrap) and `src/test/install_check.ps1` (local, needs
