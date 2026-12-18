@@ -16,6 +16,7 @@
 #include <DDImage/Knobs.h>
 #include <DDImage/Knob.h>
 #include <DDImage/DDMath.h>
+#include <OpenImageDenoise/oidn.hpp>
 
 #include <vector>
 
@@ -112,4 +113,10 @@ private:
 	// Runs the temporal stage over `colorBuf` in place. No-op when inactive.
 	void applyTemporal(float *colorBuf, const Box &format,
 					   unsigned int width, unsigned int height);
+
+	// Denoises the albedo and normal buffers in place (one RT filter each), so the
+	// beauty filter can run with cleanAux on. Throws on OIDN errors like execute().
+	void prefilterAux(oidn::BufferRef &albedoBuffer, oidn::BufferRef &normalBuffer,
+					  bool useAlbedo, bool useNormal,
+					  unsigned int width, unsigned int height);
 };

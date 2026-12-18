@@ -544,6 +544,36 @@ void DenoiserIop::applyTemporal(float *colorBuf, const Box &format,
 }
 
 // ---------------------------------------------------------------------------
+// Auxiliary prefilter
+// ---------------------------------------------------------------------------
+
+// OIDN's documented prefilter: an RT filter with only the aux image as input and
+// itself as output. Afterwards the aux are clean enough for cleanAux = true.
+void DenoiserIop::prefilterAux(oidn::BufferRef &albedoBuffer, oidn::BufferRef &normalBuffer,
+							   bool useAlbedo, bool useNormal,
+							   unsigned int width, unsigned int height)
+{
+	const char *const names[] = {"albedo", "normal"};
+	oidn::BufferRef *const buffers[] = {&albedoBuffer, &normalBuffer};
+	const bool used[] = {useAlbedo, useNormal};
+	for (int index = 0; index < 2; index++)
+	{
+		if (!used[index] || aborted() || cancelled())
+			continue;
+		oidn::FilterRef auxFilter;
+		{
+			device::Lock lock;
+			auxFilter = device::ref().newFilter("RT");
+		}
+		auxFilter.setImage(names[index], *buffers[index], oidn::Format::Float3, width, height);
+		auxFilter.setImage("output", *buffers[index], oidn::Format::Float3, width, height);
+		auxFilter.set("quality", _qualityValues[m_quality]);
+		auxFilter.commit();
+		auxFilter.execute();
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Render
 // ---------------------------------------------------------------------------
 
@@ -622,7 +652,10 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 	if (useNormal)
 		filter.setImage("normal", normalBuffer, oidn::Format::Float3, width, height);
 	filter.set("hdr", m_bHDR);
-	filter.set("cleanAux", !m_bCleanAux);
+	// cleanAux is a promise that albedo/normal are noise-free, not a cleaning step:
+	// with it on, aux noise is copied into the result. It is only true when the
+	// prefilter below has denoised the aux buffers first (OIDN README, "cleanAux").
+	filter.set("cleanAux", m_bCleanAux && (useAlbedo || useNormal));
 	if (m_maxMem > 0.f)
 		filter.set("maxMemoryMB", static_cast<int>(m_maxMem));
 	filter.set("quality", _qualityValues[m_quality]);
@@ -690,6 +723,9 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 			albedoBuffer.write(0, bufferSize, albedoHost.data());
 		if (useNormal)
 			normalBuffer.write(0, bufferSize, normalHost.data());
+
+		if (m_bCleanAux)
+			prefilterAux(albedoBuffer, normalBuffer, useAlbedo, useNormal, width, height);
 
 		for (int run = 0; run < m_numRuns; run++)
 		{
