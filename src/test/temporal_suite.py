@@ -1,5 +1,5 @@
 """Headless edge-case suite for the Denoiser's temporal stage. Run with nuke -ti.
-Env: SUITE_DIR (work folder), SUITE_DEVICES ("CPU" or "CPU,CUDA")."""
+Env: SUITE_DIR (work folder), SUITE_DEVICES ("CPU", "CPU,CUDA" or "CPU,CUDA,OptiX")."""
 import math
 import os
 import sys
@@ -193,6 +193,14 @@ for device in DEVICES:
     value = rmse(node, mid)
     check("%s radius 3 beats spatial" % device, value < spatial_rmse,
           "%.4f, knob=%s" % (value, node["device"].value()))
+    if device == "OptiX":
+        spatial_optix = rmse(make_denoiser(read, device=device), mid)
+        check("OptiX spatial beats noisy", spatial_optix < noisy_rmse, "%.4f" % spatial_optix)
+        check("OptiX radius 3 beats OptiX spatial", value < spatial_optix, "%.4f < %.4f" % (value, spatial_optix))
+        native = rmse(make_denoiser(read, temporal=True, motion_layer="motion", temporal_radius=3,
+                                    device=device, optix_native_temporal=True), mid)
+        check("OptiX native temporal radius 3 beats OptiX spatial", native < spatial_optix,
+              "%.4f < %.4f" % (native, spatial_optix))
     writes = []
     for index in range(3):
         other = make_denoiser(read, temporal=True, motion_layer="motion", temporal_radius=2, device=device)

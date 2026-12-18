@@ -88,6 +88,7 @@ DenoiserIop::DenoiserIop(Node *node) : PlanarIop(node)
 	m_temporalRadius = kMinTemporalRadius;
 	m_temporalStrength = 1.f;
 	m_mvScale = 1.f;
+	m_bOptixNativeTemporal = false;
 
 	m_beautyChannels = Mask_RGB;
 	m_albedoChannels = ChannelSet();
@@ -187,8 +188,8 @@ void DenoiserIop::knobs(Knob_Callback f)
 			"CUDA: NVIDIA GPU via CUDA (requires CUDA-capable GPU and drivers)"
 #ifdef DENOISER_HAS_OPTIX
 			"\nOptiX: NVIDIA's own AI denoiser, shipped in the NVIDIA driver. "
-			"Tiles the image when it does not fit in GPU memory. With temporal on it runs "
-			"OptiX's temporal model over the previous frames. Quality and prefilter do not apply"
+			"Tiles the image when it does not fit in GPU memory (Memory limit = its budget). "
+			"Quality and prefilter do not apply"
 #endif
 #ifdef __APPLE__
 			"\nMetal: Apple GPU via Metal (Apple Silicon)"
@@ -289,6 +290,15 @@ void DenoiserIop::knobs(Knob_Callback f)
 			   "Renderers disagree about units — some write pixels, some write normalised "
 			   "screen space. If the warp over- or under-shoots, correct it here.");
 	SetRange(f, 0.f, 2.f);
+
+#ifdef DENOISER_HAS_OPTIX
+	Bool_knob(f, &m_bOptixNativeTemporal, "optix_native_temporal", "OptiX temporal model");
+	Tooltip(f, "OptiX device only. Off (default): the same temporal stage as OIDN, frames "
+			   "t-N..t+N accumulated, then OptiX denoises spatially. On: OptiX's own temporal "
+			   "model, chained over the N previous frames (no future frames, strength ignored). "
+			   "The accumulation measured better on the test suite.");
+	SetFlags(f, Knob::STARTLINE);
+#endif
 
 	Bool_knob(f, &m_bFlipV, "mv_flip_v", "Flip vector V");
 	Tooltip(f, "Negate the vertical component of the motion vectors. Needed for renderers "
@@ -399,7 +409,10 @@ void DenoiserIop::_validate(bool for_real)
 	// The temporal knobs only mean anything once there is a motion layer to warp with.
 	const bool temporalUsable = temporalActive();
 	knob("temporal_radius")->enable(temporalUsable);
-	knob("temporal_strength")->enable(temporalUsable && !optixSelected());
+	knob("temporal_strength")->enable(temporalUsable && !(optixSelected() && m_bOptixNativeTemporal));
+#ifdef DENOISER_HAS_OPTIX
+	knob("optix_native_temporal")->enable(temporalUsable && optixSelected());
+#endif
 	knob("mv_scale")->enable(temporalUsable);
 	knob("mv_flip_v")->enable(temporalUsable);
 }
@@ -553,7 +566,10 @@ void DenoiserIop::updateDeviceKnobs(int deviceType)
 	knob("maxmem")->enable(isCPU || isOptix);
 	knob("quality")->enable(!isOptix);
 	knob("prefilter_aux")->enable(!isOptix);
-	knob("temporal_strength")->enable(temporalActive() && !isOptix);
+	knob("temporal_strength")->enable(temporalActive() && !(isOptix && m_bOptixNativeTemporal));
+#ifdef DENOISER_HAS_OPTIX
+	knob("optix_native_temporal")->enable(temporalActive() && isOptix);
+#endif
 }
 
 Channel DenoiserIop::beautyAlphaChannel() const

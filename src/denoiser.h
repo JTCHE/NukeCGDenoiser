@@ -80,6 +80,8 @@ private:
 	int m_temporalRadius;
 	float m_temporalStrength;
 	float m_mvScale;
+	// OptiX only: its own temporal model instead of the host accumulation.
+	bool m_bOptixNativeTemporal;
 
 	ChannelSet m_beautyChannels;
 	ChannelSet m_albedoChannels;
@@ -123,6 +125,9 @@ private:
 	Channel beautyAlphaChannel() const;
 	// Copies every channel of input 0 into the plane (the passthrough layers).
 	void copyInputToPlane(ImagePlane &plane);
+
+	// Runs the temporal stage over the RGB of a width*height*4 buffer in place.
+	void accumulateColor(float *rgba, const Box &format, unsigned int width, unsigned int height);
 
 	// The OptiX device path (denoiser_optix.cpp). Returns false only when OptiX
 	// cannot start, so the caller falls back to OIDN; real errors are reported here.
