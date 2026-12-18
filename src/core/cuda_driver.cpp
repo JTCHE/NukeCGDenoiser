@@ -37,10 +37,12 @@ Driver load()
 		DENOISER_RESOLVE(memoryInfo, cuMemGetInfo) &&
 		DENOISER_RESOLVE(memoryAllocate, cuMemAlloc) &&
 		DENOISER_RESOLVE(memoryFree, cuMemFree) &&
-		DENOISER_RESOLVE(copyHostToDevice, cuMemcpyHtoD) &&
-		DENOISER_RESOLVE(copyDeviceToHost, cuMemcpyDtoH) &&
-		DENOISER_RESOLVE(copyDeviceToDevice, cuMemcpyDtoD) &&
-		DENOISER_RESOLVE(memorySet, cuMemsetD8) &&
+		DENOISER_RESOLVE(hostAllocate, cuMemAllocHost) &&
+		DENOISER_RESOLVE(hostFree, cuMemFreeHost) &&
+		DENOISER_RESOLVE(copyHostToDevice, cuMemcpyHtoDAsync) &&
+		DENOISER_RESOLVE(copyDeviceToHost, cuMemcpyDtoHAsync) &&
+		DENOISER_RESOLVE(copyDeviceToDevice, cuMemcpyDtoDAsync) &&
+		DENOISER_RESOLVE(memorySet, cuMemsetD8Async) &&
 		DENOISER_RESOLVE(streamSynchronize, cuStreamSynchronize) &&
 		DENOISER_RESOLVE(errorString, cuGetErrorString);
 	if (!complete)

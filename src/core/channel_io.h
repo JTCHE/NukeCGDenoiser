@@ -29,32 +29,47 @@ enum class Packing
 	Sequential,
 };
 
-// Fills `dst` (width*height*numChans interleaved) from `op`.
+// Row order of a flat buffer. Nuke rows run bottom-up; OptiX and the renderers'
+// own tools expect top-down, and the OptiX network is not flip-invariant.
+enum class RowOrder
+{
+	BottomUp,
+	TopDown,
+};
+
+// Fills `destination` (width*height*channelCount interleaved) from `op`.
 //
-// `dst` is zeroed first, so pixels outside the input's bounding box read as 0
+// Pixels the input does not cover, and slots no channel maps to, read as 0
 // rather than as whatever the buffer held before. Returns false if the op
 // produced nothing usable — callers should treat that as "skip this frame"
-// rather than as an error.
+// rather than as an error. Fetches in row bands on Nuke's thread pool: a
+// row-based input (a Read) otherwise decodes on the calling thread alone.
 bool fetchInterleaved(DD::Image::Op* op,
                       const DD::Image::ChannelSet& channels,
                       const DD::Image::Box& format,
-                      float* dst, int numChans,
+                      float* destination, int channelCount,
                       unsigned width, unsigned height,
-                      Packing packing = Packing::ByColourIndex);
+                      Packing packing = Packing::ByColourIndex,
+                      RowOrder rowOrder = RowOrder::BottomUp);
 
-// Copies channel `srcChan` of a format-sized interleaved buffer into channel
-// `planeIdx` of `plane`. The only sanctioned buffer -> plane transfer: plane.bounds()
+// Fetches `plane` from `iop` in row bands on Nuke's thread pool; the parallel
+// version of Iop::fetchPlane for a plane with no row padding to fill.
+void fetchPlaneInBands(DD::Image::Iop* iop, DD::Image::ImagePlane& plane);
+
+// Copies channel `sourceChannel` of a format-sized interleaved buffer into channel
+// `planeIndex` of `plane`. The only sanctioned buffer -> plane transfer: plane.bounds()
 // is not clamped to the format, so raw plane coordinates would read past the
 // buffer. Pixels outside the buffer are written as 0.
-void writeChannelFromBuffer(DD::Image::ImagePlane& plane, int planeIdx,
-                            const float* src, unsigned int width, unsigned int height,
-                            int srcChans, int srcChan);
+void writeChannelFromBuffer(DD::Image::ImagePlane& plane, int planeIndex,
+                            const float* source, unsigned int width, unsigned int height,
+                            int sourceChannels, int sourceChannel,
+                            RowOrder rowOrder = RowOrder::BottomUp);
 
 // Index of `target` within a plane's channel list, or -1.
 int planeChannelIndex(const DD::Image::ImagePlane& plane, DD::Image::Channel target);
 
 // Reverses the row order of a width*height*channels interleaved buffer in place.
-// Nuke rows run bottom-up; OptiX and the renderers' own tools expect top-down.
+// For buffers a bottom-up stage (the temporal warp) had to work on first.
 void flipRows(float* buffer, unsigned int width, unsigned int height, int channels);
 
 } // namespace denoiser

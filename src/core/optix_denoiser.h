@@ -17,7 +17,7 @@ namespace optix {
 // Albedo and normal must be given for every frame or none.
 struct Frame
 {
-	const float* color = nullptr;  // width*height*4, RGBA
+	const float* color = nullptr;  // width*height*colorChannels(settings): RGB, or RGBA with alpha
 	const float* albedo = nullptr; // width*height*3, or nullptr
 	const float* normal = nullptr; // width*height*3 world space, or nullptr
 	const float* flow = nullptr;   // width*height*2 pixel motion from the previous frame, y down, or nullptr
@@ -40,7 +40,12 @@ struct Report
 	unsigned tileSize = 0; // 0 = whole image in one pass
 };
 
-// Denoises the last frame into `output` (width*height*4, rows top-down).
+// Channels per pixel of the colour input and the output: 4 when alpha is denoised, else 3.
+unsigned colorChannels(const Settings& settings);
+
+// Denoises the last frame into `output` (width*height*colorChannels, rows top-down).
+// Pass HostBuffer (pinned) memory for the inputs and the output: it moves twice as fast.
+// The denoiser and its GPU memory are kept between calls (see optix_session.h).
 // One frame: the spatial AOV model. More: the temporal AOV model, run over the
 // frames oldest first, each fed the previous denoised result; only the last
 // result is kept. The first frame of the chain is denoised spatially.

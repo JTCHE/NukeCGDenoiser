@@ -74,6 +74,10 @@ def make_denoiser(source, **knobs):
     node = nuke.nodes.Denoiser(inputs=[source])
     node["albedo_layer"].setValue("albedo")
     for key, value in knobs.items():
+        if key == "device":
+            # The old device word (CPU, CUDA, OptiX) sets the Denoiser and Device knobs.
+            node.knob("device").fromScript(value)
+            continue
         node[key].setValue(value)
     return node
 
@@ -192,7 +196,7 @@ for device in DEVICES:
     node = make_denoiser(read, temporal=True, motion_layer="motion", temporal_radius=3, device=device)
     value = rmse(node, mid)
     check("%s radius 3 beats spatial" % device, value < spatial_rmse,
-          "%.4f, knob=%s" % (value, node["device"].value()))
+          "%.4f, knobs=%s/%s" % (value, node["denoiser"].value(), node["compute_device"].value()))
     if device == "OptiX":
         spatial_optix = rmse(make_denoiser(read, device=device), mid)
         check("OptiX spatial beats noisy", spatial_optix < noisy_rmse, "%.4f" % spatial_optix)

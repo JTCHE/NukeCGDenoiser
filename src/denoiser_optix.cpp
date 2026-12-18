@@ -7,10 +7,12 @@
 
 #include "core/channel_io.h"
 #include "core/limits.h"
+#include "core/stage_timer.h"
 #include "core/temporal.h"
 
 #ifdef DENOISER_HAS_OPTIX
 #include "core/optix_denoiser.h"
+#include "core/pinned_memory.h"
 #endif
 
 #include <algorithm>
@@ -24,28 +26,34 @@ using namespace denoiser;
 
 namespace {
 
-// Host copies of one frame's inputs; the optix::Frame points into them.
+// Pinned host copies of one frame's inputs; the optix::Frame points into them.
 struct FrameBuffers
 {
-	std::vector<float> color;
-	std::vector<float> albedo;
-	std::vector<float> normal;
-	std::vector<float> flow;
+	optix::HostBuffer color;
+	optix::HostBuffer albedo;
+	optix::HostBuffer normal;
+	optix::HostBuffer flow;
 };
 
 } // namespace
 
-// The OIDN temporal stage on an RGBA buffer: applyTemporal() works on RGB.
-void DenoiserIop::accumulateColor(float *rgba, const Box &format,
+// The OIDN temporal stage on a colour buffer with 3 or 4 channels: applyTemporal()
+// works on RGB, bottom-up.
+void DenoiserIop::accumulateColor(float *color, int channels, const Box &format,
 								  unsigned int width, unsigned int height)
 {
+	if (channels == 3)
+	{
+		applyTemporal(color, format, width, height);
+		return;
+	}
 	const size_t pixelCount = (size_t)width * height;
 	std::vector<float> rgb(pixelCount * 3);
 	for (size_t pixel = 0; pixel < pixelCount; pixel++)
-		std::copy(rgba + pixel * 4, rgba + pixel * 4 + 3, rgb.data() + pixel * 3);
+		std::copy(color + pixel * channels, color + pixel * channels + 3, rgb.data() + pixel * 3);
 	applyTemporal(rgb.data(), format, width, height);
 	for (size_t pixel = 0; pixel < pixelCount; pixel++)
-		std::copy(rgb.data() + pixel * 3, rgb.data() + pixel * 3 + 3, rgba + pixel * 4);
+		std::copy(rgb.data() + pixel * 3, rgb.data() + pixel * 3 + 3, color + pixel * channels);
 }
 
 bool DenoiserIop::renderOptix(ImagePlane &plane)
@@ -54,6 +62,7 @@ bool DenoiserIop::renderOptix(ImagePlane &plane)
 	const unsigned int width = imageFormat.w();
 	const unsigned int height = imageFormat.h();
 	const size_t pixelCount = (size_t)width * height;
+	StageTimer timer("optix node");
 
 	const bool hasAlbedoInput = (node_inputs() > 1 && input(1) != nullptr);
 	const bool hasNormalInput = (node_inputs() > 2 && input(2) != nullptr);
@@ -66,6 +75,13 @@ bool DenoiserIop::renderOptix(ImagePlane &plane)
 	const bool useFlow = temporalActive() && m_bOptixNativeTemporal;
 	const bool accumulate = temporalActive() && !m_bOptixNativeTemporal;
 	const int motionChannelCount = std::min((int)m_motionChannels.size(), kMaxMotionChannels);
+
+	optix::Settings settings;
+	settings.denoiseAlpha = alphaChannel != Chan_Black;
+	settings.runs = m_numRuns;
+	settings.memoryLimitBytes = m_maxMem > 0.f ? (size_t)m_maxMem * 1024 * 1024 : 0;
+	settings.cancelled = [this]() { return aborted() || cancelled(); };
+	const int colorChannels = (int)optix::colorChannels(settings);
 
 	// Split offsets oldest first, the current frame (offset 0) last. Past frame t-d
 	// sits at offset radius + d; frames outside the sequence are left out, so the
@@ -88,66 +104,69 @@ bool DenoiserIop::renderOptix(ImagePlane &plane)
 	// Rows go top-down below, so y must point down too: the inverse of the knob.
 	motionParams.flipV = !m_bFlipV;
 
+	// Every buffer is packed top-down straight from Nuke: no flip pass. Only the
+	// accumulated colour is packed bottom-up, because the temporal warp works in
+	// Nuke's row order, and flipped after.
+	const RowOrder colorOrder = accumulate ? RowOrder::BottomUp : RowOrder::TopDown;
 	std::vector<FrameBuffers> buffers(offsets.size());
 	std::vector<optix::Frame> frames(offsets.size());
 	std::vector<float> motion(useFlow ? pixelCount * motionChannelCount : 0);
+	timer.mark("setup");
 	for (size_t index = 0; index < offsets.size(); index++)
 	{
 		if (aborted() || cancelled())
 			return true;
 		Op *source = offsets[index] == 0 ? input(0) : neighbourInput(offsets[index]);
 		FrameBuffers &frame = buffers[index];
-		frame.color.assign(pixelCount * 4, 0.f);
-		fetchInterleaved(source, m_beautyChannels, imageFormat, frame.color.data(), 4, width, height);
+		frame.color = optix::HostBuffer(pixelCount * colorChannels * sizeof(float));
+		fetchInterleaved(source, m_beautyChannels, imageFormat, frame.color.data(), colorChannels,
+						 width, height, Packing::ByColourIndex, colorOrder);
+		timer.mark("read_color");
 		if (accumulate)
-			accumulateColor(frame.color.data(), imageFormat, width, height);
-		flipRows(frame.color.data(), width, height, 4);
+		{
+			accumulateColor(frame.color.data(), colorChannels, imageFormat, width, height);
+			flipRows(frame.color.data(), width, height, colorChannels);
+			timer.mark("temporal");
+		}
 		frames[index].color = frame.color.data();
 		// Guide inputs 1 and 2 are not split per frame: past frames reuse the
 		// current frame's guides when they come from those inputs.
 		if (useAlbedo)
 		{
-			frame.albedo.assign(pixelCount * 3, 0.f);
-			if (hasAlbedoInput)
-				fetchInterleaved(input(1), Mask_RGB, imageFormat, frame.albedo.data(), 3, width, height);
-			else
-				fetchInterleaved(source, m_albedoChannels, imageFormat, frame.albedo.data(), 3, width, height);
-			flipRows(frame.albedo.data(), width, height, 3);
+			frame.albedo = optix::HostBuffer(pixelCount * 3 * sizeof(float));
+			Op *albedoSource = hasAlbedoInput ? input(1) : source;
+			const ChannelSet &albedoChannels = hasAlbedoInput ? Mask_RGB : m_albedoChannels;
+			fetchInterleaved(albedoSource, albedoChannels, imageFormat, frame.albedo.data(), 3, width, height,
+							 Packing::ByColourIndex, RowOrder::TopDown);
 			frames[index].albedo = frame.albedo.data();
 		}
 		if (useNormal)
 		{
-			frame.normal.assign(pixelCount * 3, 0.f);
-			if (hasNormalInput)
-				fetchInterleaved(input(2), Mask_RGB, imageFormat, frame.normal.data(), 3, width, height);
-			else
-				fetchInterleaved(source, m_normalChannels, imageFormat, frame.normal.data(), 3, width, height);
-			flipRows(frame.normal.data(), width, height, 3);
+			frame.normal = optix::HostBuffer(pixelCount * 3 * sizeof(float));
+			Op *normalSource = hasNormalInput ? input(2) : source;
+			const ChannelSet &normalChannels = hasNormalInput ? Mask_RGB : m_normalChannels;
+			fetchInterleaved(normalSource, normalChannels, imageFormat, frame.normal.data(), 3, width, height,
+							 Packing::ByColourIndex, RowOrder::TopDown);
 			frames[index].normal = frame.normal.data();
 		}
+		timer.mark("read_guides");
 		if (useFlow && index > 0 &&
 			fetchInterleaved(source, m_motionChannels, imageFormat, motion.data(), motionChannelCount,
-							 width, height))
+							 width, height, Packing::ByColourIndex, RowOrder::TopDown))
 		{
-			frame.flow.assign(pixelCount * 2, 0.f);
+			frame.flow = optix::HostBuffer(pixelCount * 2 * sizeof(float));
 			previousToCurrentFlow(motion.data(), motionChannelCount, pixelCount, motionParams,
 								  frame.flow.data());
-			flipRows(frame.flow.data(), width, height, 2);
 			frames[index].flow = frame.flow.data();
 		}
 	}
 
-	optix::Settings settings;
-	settings.denoiseAlpha = alphaChannel != Chan_Black;
-	settings.runs = m_numRuns;
-	settings.memoryLimitBytes = m_maxMem > 0.f ? (size_t)m_maxMem * 1024 * 1024 : 0;
-	settings.cancelled = [this]() { return aborted() || cancelled(); };
-
-	std::vector<float> output(pixelCount * 4, 0.f);
+	optix::HostBuffer output(pixelCount * colorChannels * sizeof(float));
 	const auto start = std::chrono::steady_clock::now();
 	const optix::Report report = optix::denoise(frames, width, height, settings, output.data());
 	const double seconds =
 		std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	timer.mark("denoise_core");
 
 	if (aborted() || cancelled())
 		return true;
@@ -161,21 +180,28 @@ bool DenoiserIop::renderOptix(ImagePlane &plane)
 		error("[OptiX]: %s", report.error.c_str());
 		return true;
 	}
-	std::cerr << "[Denoiser] OptiX " << width << "x" << height << " frames " << frames.size()
-			  << " tile " << report.tileSize << " in " << seconds << " s" << std::endl;
+	if (timer.enabled())
+		std::cerr << "[Denoiser] OptiX " << width << "x" << height << " frames " << frames.size()
+				  << " tile " << report.tileSize << " in " << seconds << " s" << std::endl;
 
-	flipRows(output.data(), width, height, 4);
-	copyInputToPlane(plane);
+	ChannelSet written = Mask_RGB;
+	if (settings.denoiseAlpha)
+		written += Chan_Alpha;
+	copyInputToPlane(plane, written);
+	timer.mark("passthrough_copy");
 	const Channel rgbChannels[3] = {Chan_Red, Chan_Green, Chan_Blue};
 	for (int channelIndex = 0; channelIndex < 3; channelIndex++)
 	{
 		const int planeIndex = planeChannelIndex(plane, rgbChannels[channelIndex]);
 		if (planeIndex >= 0)
-			writeChannelFromBuffer(plane, planeIndex, output.data(), width, height, 4, channelIndex);
+			writeChannelFromBuffer(plane, planeIndex, output.data(), width, height, colorChannels,
+								   channelIndex, RowOrder::TopDown);
 	}
 	const int alphaPlaneIndex = planeChannelIndex(plane, Chan_Alpha);
 	if (settings.denoiseAlpha && alphaPlaneIndex >= 0)
-		writeChannelFromBuffer(plane, alphaPlaneIndex, output.data(), width, height, 4, 3);
+		writeChannelFromBuffer(plane, alphaPlaneIndex, output.data(), width, height, colorChannels, 3,
+							   RowOrder::TopDown);
+	timer.mark("unpack");
 	return true;
 }
 

@@ -23,10 +23,12 @@ struct Driver
 	decltype(&::cuMemGetInfo) memoryInfo;
 	decltype(&::cuMemAlloc) memoryAllocate;
 	decltype(&::cuMemFree) memoryFree;
-	decltype(&::cuMemcpyHtoD) copyHostToDevice;
-	decltype(&::cuMemcpyDtoH) copyDeviceToHost;
-	decltype(&::cuMemcpyDtoD) copyDeviceToDevice;
-	decltype(&::cuMemsetD8) memorySet;
+	decltype(&::cuMemAllocHost) hostAllocate;
+	decltype(&::cuMemFreeHost) hostFree;
+	decltype(&::cuMemcpyHtoDAsync) copyHostToDevice;
+	decltype(&::cuMemcpyDtoHAsync) copyDeviceToHost;
+	decltype(&::cuMemcpyDtoDAsync) copyDeviceToDevice;
+	decltype(&::cuMemsetD8Async) memorySet;
 	decltype(&::cuStreamSynchronize) streamSynchronize;
 	decltype(&::cuGetErrorString) errorString;
 };

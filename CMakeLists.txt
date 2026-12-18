@@ -30,9 +30,13 @@ endfunction()
 
 add_plugin(Denoiser
     src/denoiser.cpp
+    src/denoiser_oidn.cpp
     src/denoiser_optix.cpp
     src/core/aov_patterns.cpp
     src/core/channel_io.cpp
+    src/core/stage_timer.cpp
+    src/core/idle_timer.cpp
+    src/core/oidn_session.cpp
     src/core/oidn_device.cpp
     src/core/temporal.cpp
 )
@@ -52,15 +56,21 @@ if(WIN32)
         target_sources(Denoiser PRIVATE
             src/core/cuda_driver.cpp
             src/core/optix_context.cpp
-            src/core/optix_denoiser.cpp)
+            src/core/optix_denoiser.cpp
+            src/core/optix_session.cpp
+            src/core/pinned_memory.cpp)
         target_include_directories(Denoiser PRIVATE ${OPTIX_INCLUDE_DIR} ${CUDA_DRIVER_INCLUDE_DIR})
         target_compile_definitions(Denoiser PRIVATE DENOISER_HAS_OPTIX)
 
         add_executable(optix_test EXCLUDE_FROM_ALL
             src/test/test_optix.cpp
+            src/core/stage_timer.cpp
+            src/core/idle_timer.cpp
             src/core/cuda_driver.cpp
             src/core/optix_context.cpp
-            src/core/optix_denoiser.cpp)
+            src/core/optix_denoiser.cpp
+            src/core/optix_session.cpp
+            src/core/pinned_memory.cpp)
         target_include_directories(optix_test PRIVATE ${OPTIX_INCLUDE_DIR} ${CUDA_DRIVER_INCLUDE_DIR})
         set_target_properties(optix_test PROPERTIES CXX_STANDARD 17)
         target_compile_definitions(optix_test PRIVATE NOMINMAX)
