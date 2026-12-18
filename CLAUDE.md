@@ -1,7 +1,7 @@
 # NukeCGDenoiser
 
 Nuke plugin for Windows and macOS. Spatial + temporal CG denoising via Intel Open Image
-Denoise (OIDN 2.5.1 on Windows, 2.3.3 on macOS), built from source against whatever Nuke SDK
+Denoise (OIDN 2.5.1), built from source against whatever Nuke SDK
 is installed.
 
 ## Build and install
@@ -37,10 +37,12 @@ of main `src/release/package_windows.ps1 -NukeRoot <Nuke>`, then
 `gh release create v<x.y.z> -R JTCHE/NukeCGDenoiser <zip>`. One zip per Nuke major.minor.
 
 On macOS: `./install.sh [--nuke-path /Applications/Nuke17.1v2/Nuke17.1v2.app]`. It needs the
-Xcode Command Line Tools and CMake, fetches OIDN 2.3.3 (2.1.0 has no arm64 build) and stages
-`denoiser.dylib` plus `oidn/lib/`. It does not stage OIDN's `libtbb`: OIDN resolves
-`@rpath/libtbb.12.dylib` to Nuke's own copy. Never pick an OIDN whose TBB is newer than the
-`libtbb.12.*.dylib` in Nuke's `Contents/MacOS`.
+Xcode Command Line Tools and CMake, fetches OIDN 2.5.1 (`OIDN_VERSION=2.3.3` for the previous)
+and stages `denoiser.dylib` plus `oidn/lib/`. OIDN's own libtbb is staged as
+`libtbb_oidn.12.dylib` (install_name_tool -id/-change, ad-hoc re-signed): Nuke loads its
+older `libtbb.12.dylib` first, and OIDN 2.4+'s CPU device fails on it. Headless Nuke on the
+Mac has no licence over SSH; `mac_oidn_harness`-style checks (load Nuke's libtbb, then OIDN
+through the C API) are the remote proof.
 
 Both installers also run from the web (`irm ... | iex`, `bash -c "$(curl ...)"`): with no repo
 next to the script, they download `main` into the temp folder and run that copy.

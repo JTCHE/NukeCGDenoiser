@@ -85,7 +85,7 @@ Needs the Xcode Command Line Tools and CMake (`brew install cmake`). In Terminal
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.sh)"
 ```
 
-Uses OIDN 2.3.3 (2.1.0 has no arm64 build) and adds a **Metal** device for Apple GPUs.
+Uses OIDN 2.5.1 (with its own TBB, next to Nuke's) and adds a **Metal** device for Apple GPUs.
 
 <details>
 <summary>Manual</summary>

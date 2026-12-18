@@ -20,10 +20,9 @@ fi
 BUILD_DIR="$SCRIPT_DIR/build/mac"
 DEPS_DIR="$SCRIPT_DIR/build/deps"
 
-# macOS uses OIDN 2.3.3, not 2.1.0: 2.1.0 has no arm64 macOS build. 2.3.3 links
-# libtbb 2021.12, which Nuke 17's bundled libtbb 2021.13 satisfies. Do not bump
-# past a version whose TBB is newer than the one in your Nuke's Contents/MacOS.
-OIDN_VERSION='2.3.3'
+# OIDN runs on its own libtbb, staged as libtbb_oidn.12.dylib (see the staging step), so
+# its TBB may be newer than Nuke's. OIDN_VERSION=2.3.3 ./install.sh builds the previous one.
+OIDN_VERSION="${OIDN_VERSION:-2.5.1}"
 
 PLUGIN_FOLDER='nuke-denoiser'
 BLOCK_START='# --- nuke-denoiser START ---'
@@ -186,10 +185,22 @@ NUKE_MAJOR=''
 [[ "$NUKE_SDK" =~ Nuke([0-9]+)\. ]] && NUKE_MAJOR="${BASH_REMATCH[1]}"
 printf '%s' "$NUKE_MAJOR" > "$DST/built_for_nuke_version.txt"
 
-# Copy OIDN libs with their symlinks. Skip libtbb: Nuke ships its own, and a second
-# TBB runtime in the same process is what crashes Nuke.
+# Copy OIDN libs with their symlinks. Nuke loads its own, older libtbb.12.dylib first,
+# and dyld would hand that one to OIDN 2.4+ (its CPU device then fails: "unsupported
+# device type"). So OIDN gets its own libtbb under another install name: two-level
+# namespaces keep both in the process. Changed dylibs are re-signed (arm64 needs it).
 rm -f "$DST_LIB"/libOpenImageDenoise*.dylib
 cp -a "$OIDN_ROOT"/lib/libOpenImageDenoise*.dylib "$DST_LIB/"
+PRIVATE_TBB='libtbb_oidn.12.dylib'
+cp "$OIDN_ROOT/lib/libtbb.12.dylib" "$DST_LIB/$PRIVATE_TBB.new"
+install_name_tool -id "@rpath/$PRIVATE_TBB" "$DST_LIB/$PRIVATE_TBB.new" 2>/dev/null
+codesign --force --sign - "$DST_LIB/$PRIVATE_TBB.new" 2>/dev/null
+mv -f "$DST_LIB/$PRIVATE_TBB.new" "$DST_LIB/$PRIVATE_TBB"
+for lib in "$DST_LIB"/libOpenImageDenoise*.dylib; do
+    [[ -L "$lib" ]] && continue
+    install_name_tool -change @rpath/libtbb.12.dylib "@rpath/$PRIVATE_TBB" "$lib" 2>/dev/null
+    codesign --force --sign - "$lib" 2>/dev/null
+done
 
 echo 'Patching init.py...'
 update_init_py "$NUKE_USER_DIR/init.py"
