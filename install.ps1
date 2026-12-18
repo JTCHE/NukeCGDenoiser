@@ -18,6 +18,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+# Windows PowerShell 5.1 started from a shell that PowerShell 7 set up inherits 7's module
+# folders first and loads 7's modules, which break on .NET Framework (Expand-Archive: "Cannot
+# find an overload for ExtractToDirectory"; Get-FileHash: not recognized). Keep 5.1's own
+# folders and reload its Utility module.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $env:PSModulePath = ($env:PSModulePath -split ';' |
+        Where-Object { $_ -and $_ -notmatch '\\PowerShell\\' -and $_ -notmatch 'microsoft\.powershell_' }) -join ';'
+    Get-Module | Where-Object { $_.Path -match '\\PowerShell\\|microsoft\.powershell_' } | Remove-Module -Force
+    Import-Module Microsoft.PowerShell.Utility -Force
+}
+
 # Unpacks a zip with tar.exe (part of Windows 10 1803+), else .NET. Not Expand-Archive:
 # Windows PowerShell 5.1 started from PowerShell 7 inherits its module path, loads the
 # PowerShell 7 Archive module and fails with "Cannot find an overload for ExtractToDirectory".
