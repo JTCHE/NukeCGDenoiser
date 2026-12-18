@@ -1,7 +1,7 @@
 # NukeCGDenoiser
 
 Nuke plugin for Windows and macOS. Spatial + temporal CG denoising via Intel Open Image
-Denoise (OIDN 2.1.0 on Windows, 2.3.3 on macOS), built from source against whatever Nuke SDK
+Denoise (OIDN 2.5.1 on Windows, 2.3.3 on macOS), built from source against whatever Nuke SDK
 is installed.
 
 ## Build and install
@@ -62,8 +62,13 @@ Two hard constraints, both non-obvious:
 
 - **Visual Studio 2022 generator only.** MinGW/GCC cannot link the MSVC `.lib` import
   libraries Nuke ships.
-- **OIDN 2.1.0 exactly.** 2.4.x ships TBB v2022.3, which collides with Nuke's v2020.3 and
-  crashes on startup.
+- **OIDN DLLs on a private runtime.** Nuke loads msvcp140 14.36 and tbb12 2021.13 first, and
+  Windows binds imports by module name. OIDN 2.2+ (VS 17.10+) crashes in an old msvcp140's
+  `mtx_do_lock` (constexpr std::mutex), from `oidnNewDevice`. TBB was never the cause: Nuke
+  17's tbb12 exports everything OIDN 2.5.1 imports. `src/install/private_runtime.ps1` rewrites
+  the OIDN imports to `oidn_cpp.dll`, `oidn_vcrt140*.dll`, `oitbb.dll` and ships those files
+  (VS CRT redist 14.40+, OIDN's own tbb12). New names must not be longer than the old ones.
+  `-OidnVersion 2.1.0` is the fallback.
 
 OptiX device (Windows, optional): add `-DOPTIX_ROOT=<OptiX SDK or a clone of
 github.com/NVIDIA/optix-dev> -DCUDA_HEADERS_ROOT=<folder with include/cuda.h>`. Headers
@@ -277,7 +282,7 @@ OptiX stays in the list on builds without it and falls back to OIDN on the GPU.
 - **Inputs must match resolution.** Reformat beauty/albedo/normal to match first.
 - **Temporal costs 2N+1 full-res fetches per frame.** Radius 3 is 7×. Compounds with the
   lack of tiling — peak memory scales with the window.
-- **TBB version lock.** See the OIDN 2.1.0 constraint above.
+- **OIDN runtime.** See the private runtime note above.
 
 ## Debugging
 

@@ -11,7 +11,9 @@ if sys.platform == 'win32':
     _oidn_bin = os.path.join(_plugin_dir, 'oidn', 'bin')
     _k32 = ctypes.windll.kernel32
     _k32.SetDllDirectoryW(_oidn_bin)
-    _dlls = ['tbb12.dll', 'OpenImageDenoise_core.dll',
+    # Their C++ runtime and TBB (private names, see src/install/private_runtime.ps1) load
+    # as dependencies from the same folder.
+    _dlls = ['OpenImageDenoise_core.dll',
              'OpenImageDenoise_device_cpu.dll', 'OpenImageDenoise.dll']
     _cuda_dll = os.path.join(_oidn_bin, 'OpenImageDenoise_device_cuda.dll')
     if os.path.exists(_cuda_dll):
