@@ -185,10 +185,10 @@ NUKE_MAJOR=''
 [[ "$NUKE_SDK" =~ Nuke([0-9]+)\. ]] && NUKE_MAJOR="${BASH_REMATCH[1]}"
 printf '%s' "$NUKE_MAJOR" > "$DST/built_for_nuke_version.txt"
 
-# Copy OIDN libs with their symlinks. Nuke loads its own, older libtbb.12.dylib first,
-# and dyld would hand that one to OIDN 2.4+ (its CPU device then fails: "unsupported
-# device type"). So OIDN gets its own libtbb under another install name: two-level
-# namespaces keep both in the process. Changed dylibs are re-signed (arm64 needs it).
+# Copy OIDN libs with their symlinks. Nuke loads its own, older libtbb.12.dylib first
+# (12.13 in Nuke 17.1; OIDN 2.5.1 is built against 12.19), and dyld would hand that one to
+# OIDN. So OIDN gets its own libtbb under another install name: two-level namespaces keep
+# both in the process. Changed dylibs are re-signed (arm64 needs it).
 rm -f "$DST_LIB"/libOpenImageDenoise*.dylib
 cp -a "$OIDN_ROOT"/lib/libOpenImageDenoise*.dylib "$DST_LIB/"
 PRIVATE_TBB='libtbb_oidn.12.dylib'

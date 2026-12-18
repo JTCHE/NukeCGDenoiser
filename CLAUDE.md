@@ -40,7 +40,8 @@ On macOS: `./install.sh [--nuke-path /Applications/Nuke17.1v2/Nuke17.1v2.app]`. 
 Xcode Command Line Tools and CMake, fetches OIDN 2.5.1 (`OIDN_VERSION=2.3.3` for the previous)
 and stages `denoiser.dylib` plus `oidn/lib/`. OIDN's own libtbb is staged as
 `libtbb_oidn.12.dylib` (install_name_tool -id/-change, ad-hoc re-signed): Nuke loads its
-older `libtbb.12.dylib` first, and OIDN 2.4+'s CPU device fails on it. Headless Nuke on the
+older `libtbb.12.dylib` first (12.13 vs OIDN 2.5.1's 12.19); oidnBenchmark's CPU device failed
+to load on Nuke's copy in one test, so the two stay apart. Headless Nuke on the
 Mac has no licence over SSH; `mac_oidn_harness`-style checks (load Nuke's libtbb, then OIDN
 through the C API) are the remote proof.
 
