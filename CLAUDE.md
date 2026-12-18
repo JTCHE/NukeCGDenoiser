@@ -222,7 +222,7 @@ validate is not supported".
 
 ## Known limitations
 
-- **CUDA needs driver 522.06+.** No HIP or SYCL. OptiX headers 9.1 need an R590+ driver.
+- **CUDA needs driver 522.06+.** No HIP or SYCL. OptiX 9.1 headers (ABI 118) need a driver that supports that ABI; 621.24 does.
 - **OIDN buffers are device-only; never call `getData()` on them.** Default
   `newBuffer()` storage on CUDA is managed memory, and on Windows the CPU may not touch
   managed memory while any kernel runs on the GPU. With several Denoisers rendering at
