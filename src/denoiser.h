@@ -9,6 +9,7 @@
 //   core/channel_io.h    channel <-> buffer transfer and ordering
 //   core/temporal.h      motion-compensated accumulation (pure, unit-tested)
 //   core/oidn_device.h   the shared OIDN device and its lock
+//   core/optix_*.h       the OptiX context and denoiser (Windows)
 
 #include <DDImage/PlanarIop.h>
 #include <DDImage/Interest.h>
@@ -113,6 +114,19 @@ private:
 	// Runs the temporal stage over `colorBuf` in place. No-op when inactive.
 	void applyTemporal(float *colorBuf, const Box &format,
 					   unsigned int width, unsigned int height);
+
+	// True when the device knob is on OptiX (never on builds without it).
+	bool optixSelected() const;
+	// Enables the knobs that mean something for `deviceType`.
+	void updateDeviceKnobs(int deviceType);
+	// The 4th channel of the beauty layer, or Chan_Black when it has none.
+	Channel beautyAlphaChannel() const;
+	// Copies every channel of input 0 into the plane (the passthrough layers).
+	void copyInputToPlane(ImagePlane &plane);
+
+	// The OptiX device path (denoiser_optix.cpp). Returns false only when OptiX
+	// cannot start, so the caller falls back to OIDN; real errors are reported here.
+	bool renderOptix(ImagePlane &plane);
 
 	// Denoises the albedo and normal buffers in place (one RT filter each), so the
 	// beauty filter can run with cleanAux on. Throws on OIDN errors like execute().

@@ -9,6 +9,7 @@
 #include <DDImage/Box.h>
 #include <DDImage/Channel.h>
 #include <DDImage/ChannelSet.h>
+#include <DDImage/ImagePlane.h>
 
 namespace denoiser {
 
@@ -40,5 +41,20 @@ bool fetchInterleaved(DD::Image::Op* op,
                       float* dst, int numChans,
                       unsigned width, unsigned height,
                       Packing packing = Packing::ByColourIndex);
+
+// Copies channel `srcChan` of a format-sized interleaved buffer into channel
+// `planeIdx` of `plane`. The only sanctioned buffer -> plane transfer: plane.bounds()
+// is not clamped to the format, so raw plane coordinates would read past the
+// buffer. Pixels outside the buffer are written as 0.
+void writeChannelFromBuffer(DD::Image::ImagePlane& plane, int planeIdx,
+                            const float* src, unsigned int width, unsigned int height,
+                            int srcChans, int srcChan);
+
+// Index of `target` within a plane's channel list, or -1.
+int planeChannelIndex(const DD::Image::ImagePlane& plane, DD::Image::Channel target);
+
+// Reverses the row order of a width*height*channels interleaved buffer in place.
+// Nuke rows run bottom-up; OptiX and the renderers' own tools expect top-down.
+void flipRows(float* buffer, unsigned int width, unsigned int height, int channels);
 
 } // namespace denoiser

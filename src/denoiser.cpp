@@ -30,7 +30,17 @@ static const char *const _deviceTypeNames[] = {
 #ifdef __APPLE__
 	"Metal",
 #endif
+#ifdef DENOISER_HAS_OPTIX
+	"OptiX",
+#endif
 	0};
+static constexpr int kNumDeviceNames = (int)(sizeof(_deviceTypeNames) / sizeof(_deviceTypeNames[0])) - 1;
+// OptiX is not an OIDN device: always last in the list, handled by renderOptix().
+#ifdef DENOISER_HAS_OPTIX
+static constexpr int kOptixDevice = kNumDeviceNames - 1;
+#else
+static constexpr int kOptixDevice = -1;
+#endif
 
 static const char *const _qualityNames[] = {
 	"Balanced",
@@ -105,57 +115,6 @@ bool DenoiserIop::temporalActive() const
 	return m_bTemporal && (int)m_motionChannels.size() >= kMinMotionChannels;
 }
 
-namespace {
-
-// Copies one channel out of a format-sized interleaved buffer into a plane channel.
-//
-// This is the single place allowed to make that transfer, because it is the one
-// place that knows the two coordinate spaces disagree: the OIDN buffers are sized
-// by info().format(), but plane.bounds() is NOT clamped to the format — Nuke hands
-// over a larger plane whenever an upstream node expands the bounding box. Indexing
-// the buffer with raw plane coordinates then reads past its end. That is a heap
-// out-of-bounds read, and because it corrupts allocator state rather than faulting
-// immediately, it surfaces as a segfault somewhere unrelated several frames later.
-//
-// Anything outside the buffer is written as 0 rather than skipped, so the output is
-// deterministic instead of inheriting whatever the plane held.
-void writeChannelFromBuffer(DD::Image::ImagePlane &plane, int planeIdx,
-							const float *src, unsigned int width, unsigned int height,
-							int srcChans, int srcChan)
-{
-	const DD::Image::Box b = plane.bounds();
-	const int px = b.x(), py = b.y(), pw = b.w(), ph = b.h();
-	float *out = &plane.writable()[plane.chanStride() * planeIdx];
-
-	for (int j = 0; j < ph; j++)
-	{
-		const int sy = py + j;
-		const bool rowInside = (sy >= 0 && sy < (int)height);
-		for (int i = 0; i < pw; i++)
-		{
-			const int sx = px + i;
-			const bool inside = rowInside && sx >= 0 && sx < (int)width;
-			out[(size_t)j * pw + i] =
-				inside ? src[((size_t)sy * width + sx) * srcChans + srcChan] : 0.f;
-		}
-	}
-}
-
-// Index of `target` within a plane's channel list, or -1.
-int planeChannelIndex(const DD::Image::ImagePlane &plane, DD::Image::Channel target)
-{
-	int idx = 0;
-	foreach (z, plane.channels())
-	{
-		if (z == target)
-			return idx;
-		idx++;
-	}
-	return -1;
-}
-
-} // namespace
-
 // Split offset 0 is deliberately the current frame, so every plain `input(0)`
 // call site keeps reading frame t. Offsets 1..N are +1..+N, N+1..2N are -1..-N.
 static int offsetToDelta(int offset, int radius)
@@ -226,6 +185,11 @@ void DenoiserIop::knobs(Knob_Callback f)
 	Tooltip(f,
 			"CPU: regular CPU denoising backend\n"
 			"CUDA: NVIDIA GPU via CUDA (requires CUDA-capable GPU and drivers)"
+#ifdef DENOISER_HAS_OPTIX
+			"\nOptiX: NVIDIA's own AI denoiser, shipped in the NVIDIA driver. "
+			"Tiles the image when it does not fit in GPU memory. With temporal on it runs "
+			"OptiX's temporal model over the previous frames. Quality and prefilter do not apply"
+#endif
 #ifdef __APPLE__
 			"\nMetal: Apple GPU via Metal (Apple Silicon)"
 			"\nIf the selected GPU is not available: CUDA → Metal → CPU"
@@ -341,10 +305,7 @@ int DenoiserIop::knob_changed(Knob *k)
 			device::Lock lock;
 			device::release();
 		}
-		// Grey out CPU-only knobs when a GPU device is selected.
-		const bool isCPU = (m_deviceType == 0);
-		knob("affinity")->enable(isCPU);
-		knob("maxmem")->enable(isCPU);
+		updateDeviceKnobs(m_deviceType);
 		return 1;
 	}
 	if (!m_autoDetecting &&
@@ -433,12 +394,12 @@ void DenoiserIop::_validate(bool for_real)
 	m_temporalRadius = std::clamp(m_temporalRadius, kMinTemporalRadius, kMaxTemporalRadius);
 	m_temporalStrength = std::clamp(m_temporalStrength, 0.f, 1.f);
 	m_quality = std::clamp(m_quality, 0, kNumQualities - 1);
-	m_deviceType = std::clamp(m_deviceType, 0, device::count() - 1);
+	m_deviceType = std::clamp(m_deviceType, 0, kNumDeviceNames - 1);
 
 	// The temporal knobs only mean anything once there is a motion layer to warp with.
 	const bool temporalUsable = temporalActive();
 	knob("temporal_radius")->enable(temporalUsable);
-	knob("temporal_strength")->enable(temporalUsable);
+	knob("temporal_strength")->enable(temporalUsable && !optixSelected());
 	knob("mv_scale")->enable(temporalUsable);
 	knob("mv_flip_v")->enable(temporalUsable);
 }
@@ -469,8 +430,9 @@ void DenoiserIop::getRequests(const Box &box, const ChannelSet &channels, int co
 		if (!neighbourInSequence(offsetToDelta(offset, temporalRadius())))
 			continue;
 		Iop *split = dynamic_cast<Iop *>(neighbourInput(offset));
+		// OptiX's temporal model needs each past frame's guides and motion as well.
 		if (split && split != iop0)
-			split->request(box, m_beautyChannels, count);
+			split->request(box, optixSelected() ? req : m_beautyChannels, count);
 	}
 
 	if (hasAlbedoInput)
@@ -574,6 +536,66 @@ void DenoiserIop::prefilterAux(oidn::BufferRef &albedoBuffer, oidn::BufferRef &n
 }
 
 // ---------------------------------------------------------------------------
+// Shared render helpers
+// ---------------------------------------------------------------------------
+
+bool DenoiserIop::optixSelected() const
+{
+	return m_deviceType == kOptixDevice;
+}
+
+void DenoiserIop::updateDeviceKnobs(int deviceType)
+{
+	const bool isCPU = (deviceType == 0);
+	const bool isOptix = deviceType == kOptixDevice;
+	knob("affinity")->enable(isCPU);
+	// OptiX reads the limit as its GPU memory budget, and tiles past it.
+	knob("maxmem")->enable(isCPU || isOptix);
+	knob("quality")->enable(!isOptix);
+	knob("prefilter_aux")->enable(!isOptix);
+	knob("temporal_strength")->enable(temporalActive() && !isOptix);
+}
+
+Channel DenoiserIop::beautyAlphaChannel() const
+{
+	int channelCount = 0;
+	foreach (z, m_beautyChannels)
+	{
+		if (channelCount == 3)
+			return z;
+		channelCount++;
+	}
+	return Chan_Black;
+}
+
+// Passthrough: every channel of the plane copied from input 0, before the denoised
+// RGB (and alpha) overwrite their own channels.
+void DenoiserIop::copyInputToPlane(ImagePlane &plane)
+{
+	Iop *inp0 = dynamic_cast<Iop *>(input(0));
+	if (!inp0)
+		return;
+	const Box planeBounds = plane.bounds();
+	const int pw = planeBounds.w();
+	const int ph = planeBounds.h();
+	ImagePlane passPlane(planeBounds, false, plane.channels(), plane.channels().size());
+	inp0->fetchPlane(passPlane);
+	const int numChans = (int)plane.channels().size();
+	// Never copy more than either side actually owns. chanStride() is the
+	// authority on how much space a channel has; pw*ph is only equal to it
+	// when there is no row padding.
+	const size_t copyFloats = std::min((size_t)pw * ph,
+									   std::min((size_t)plane.chanStride(),
+												(size_t)passPlane.chanStride()));
+	for (int c = 0; c < numChans; c++)
+	{
+		memcpy(&plane.writable()[plane.chanStride() * c],
+			   &passPlane.readable()[passPlane.chanStride() * c],
+			   copyFloats * sizeof(float));
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Render
 // ---------------------------------------------------------------------------
 
@@ -582,7 +604,11 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 	if (aborted() || cancelled())
 		return;
 
-	if (!device::ensure(m_deviceType, m_numThreads, m_bAffinity))
+	// Falls through to the OIDN devices only when OptiX cannot start at all.
+	if (optixSelected() && renderOptix(plane))
+		return;
+
+	if (!device::ensure(optixSelected() ? 1 : m_deviceType, m_numThreads, m_bAffinity))
 	{
 		error("[OIDN]: Device initialization failed");
 		return;
@@ -599,10 +625,9 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 		{
 			knob("device")->set_value(device::activeType());
 			const int active = device::activeType();
-			knob("affinity")->enable(active == 0);
-			knob("maxmem")->enable(active == 0);
+			updateDeviceKnobs(active);
 			warning("[Denoiser] %s unavailable — fell back to %s",
-					device::name(m_deviceType), device::name(active));
+					_deviceTypeNames[m_deviceType], device::name(active));
 		}
 	}
 
@@ -763,32 +788,7 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 	}
 
 	// --- write out -------------------------------------------------------
-	const Box planeBounds = plane.bounds();
-	const int pw = planeBounds.w();
-	const int ph = planeBounds.h();
-
-	// Step 1: passthrough — copy all channels from input 0.
-	{
-		Iop *inp0 = dynamic_cast<Iop *>(input(0));
-		if (inp0)
-		{
-			ImagePlane passPlane(planeBounds, false, plane.channels(), plane.channels().size());
-			inp0->fetchPlane(passPlane);
-			const int numChans = (int)plane.channels().size();
-			// Never copy more than either side actually owns. chanStride() is the
-			// authority on how much space a channel has; pw*ph is only equal to it
-			// when there is no row padding.
-			const size_t copyFloats = std::min((size_t)pw * ph,
-											   std::min((size_t)plane.chanStride(),
-														(size_t)passPlane.chanStride()));
-			for (int c = 0; c < numChans; c++)
-			{
-				memcpy(&plane.writable()[plane.chanStride() * c],
-					   &passPlane.readable()[passPlane.chanStride() * c],
-					   copyFloats * sizeof(float));
-			}
-		}
-	}
+	copyInputToPlane(plane);
 
 	// Step 2: write denoised output to RGB. Acts like shuffle + denoise — the
 	// selected beauty layer is denoised into RGB, leaving the original untouched.
@@ -805,17 +805,7 @@ void DenoiserIop::renderStripe(ImagePlane &plane)
 
 	// Step 3: alpha, denoised in its own pass because OIDN works on 3 channels.
 	{
-		Channel alphaChannel = Chan_Black;
-		int chCount = 0;
-		foreach (z, m_beautyChannels)
-		{
-			if (chCount == 3)
-			{
-				alphaChannel = z;
-				break;
-			}
-			chCount++;
-		}
+		const Channel alphaChannel = beautyAlphaChannel();
 
 		if (alphaChannel == Chan_Black || aborted() || cancelled())
 			return;

@@ -192,6 +192,26 @@ int main()
 		check("2-channel motion stays finite", allFinite(out));
 	}
 
+	// --- OptiX flow ---------------------------------------------------------
+	{
+		const float forwardOnly[2] = {2.f, -1.f};
+		const float withBackward[4] = {2.f, -1.f, -3.f, 4.f};
+		const float paddedBackward[4] = {2.f, -1.f, 0.f, 0.f};
+		const float broken[2] = {NAN, 1.f};
+		TemporalParams flowParams;
+		flowParams.mvScale = 2.f;
+		flowParams.flipV = true;
+		float flow[2];
+		previousToCurrentFlow(forwardOnly, 2, 1, flowParams, flow);
+		check("flow from forward = forward, scaled, V flipped", flow[0] == 4.f && flow[1] == 2.f);
+		previousToCurrentFlow(withBackward, 4, 1, flowParams, flow);
+		check("flow from backward = -backward", flow[0] == 6.f && flow[1] == 8.f);
+		previousToCurrentFlow(paddedBackward, 4, 1, flowParams, flow);
+		check("zero backward half falls back to forward", flow[0] == 4.f && flow[1] == 2.f);
+		previousToCurrentFlow(broken, 2, 1, flowParams, flow);
+		check("non-finite vector gives zero flow", flow[0] == 0.f && flow[1] == 0.f);
+	}
+
 	std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
 	return failures ? 1 : 0;
 }

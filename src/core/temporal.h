@@ -65,4 +65,13 @@ private:
 	std::vector<float> m_wsum; // contributing frame count per pixel
 };
 
+// Converts a motion layer to OptiX flow: per pixel, the screen motion from the
+// previous frame to this one, so the pixel came from (x - flowX, y - flowY).
+// Same conventions as addFrame(): a backward vector (channels 2-3) points into the
+// past and is negated; with forward only, the forward vector stands in. mvScale
+// and flipV apply. `motion` is pixelCount*motionChannels, `flow` pixelCount*2.
+// Non-finite vectors become 0.
+void previousToCurrentFlow(const float* motion, int motionChannels, size_t pixelCount,
+                           const TemporalParams& params, float* flow);
+
 } // namespace denoiser

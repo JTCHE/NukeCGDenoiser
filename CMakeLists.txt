@@ -30,12 +30,44 @@ endfunction()
 
 add_plugin(Denoiser
     src/denoiser.cpp
+    src/denoiser_optix.cpp
     src/core/aov_patterns.cpp
     src/core/channel_io.cpp
     src/core/oidn_device.cpp
     src/core/temporal.cpp
 )
 target_include_directories(Denoiser PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+# OptiX device (Windows). Headers only: the denoiser ships in the NVIDIA driver and
+# nvcuda.dll is loaded at run time. OPTIX_ROOT = an OptiX SDK or a checkout of
+# github.com/NVIDIA/optix-dev; CUDA_HEADERS_ROOT = any folder with include/cuda.h
+# (a CUDA toolkit, or the nvidia-cuda-runtime-cu12 wheel). Missing = no OptiX device.
+if(WIN32)
+    find_path(OPTIX_INCLUDE_DIR optix.h
+        HINTS ${OPTIX_ROOT} ENV OPTIX_ROOT ENV OptiX_INSTALL_DIR PATH_SUFFIXES include)
+    find_path(CUDA_DRIVER_INCLUDE_DIR cuda.h
+        HINTS ${CUDA_HEADERS_ROOT} ENV CUDA_HEADERS_ROOT ENV CUDA_PATH PATH_SUFFIXES include)
+    if(OPTIX_INCLUDE_DIR AND CUDA_DRIVER_INCLUDE_DIR)
+        message(STATUS "OptiX device: on (${OPTIX_INCLUDE_DIR})")
+        target_sources(Denoiser PRIVATE
+            src/core/cuda_driver.cpp
+            src/core/optix_context.cpp
+            src/core/optix_denoiser.cpp)
+        target_include_directories(Denoiser PRIVATE ${OPTIX_INCLUDE_DIR} ${CUDA_DRIVER_INCLUDE_DIR})
+        target_compile_definitions(Denoiser PRIVATE DENOISER_HAS_OPTIX)
+
+        add_executable(optix_test EXCLUDE_FROM_ALL
+            src/test/test_optix.cpp
+            src/core/cuda_driver.cpp
+            src/core/optix_context.cpp
+            src/core/optix_denoiser.cpp)
+        target_include_directories(optix_test PRIVATE ${OPTIX_INCLUDE_DIR} ${CUDA_DRIVER_INCLUDE_DIR})
+        set_target_properties(optix_test PROPERTIES CXX_STANDARD 17)
+        target_compile_definitions(optix_test PRIVATE NOMINMAX)
+    else()
+        message(STATUS "OptiX device: off (set OPTIX_ROOT and CUDA_HEADERS_ROOT)")
+    endif()
+endif()
 
 # The temporal core has no Nuke or OIDN dependency, so its tests run standalone.
 add_executable(temporal_test EXCLUDE_FROM_ALL
