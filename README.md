@@ -16,7 +16,7 @@
 
 ## Install
 
-Close Nuke first. The installer builds the plugin against your Nuke, copies it to
+Close Nuke first. The installer installs the plugin for your Nuke, copies it to
 `~/.nuke/nuke-denoiser/`, adds a `pluginAddPath` entry to `~/.nuke/init.py` and removes
 entries from older installs. It is safe to run again. Restart Nuke when it is done.
 If Nuke is still open, the files it holds are renamed aside (`*.in-use-<time>`) and the
@@ -30,9 +30,11 @@ In PowerShell (Windows PowerShell 5.1 or PowerShell 7):
 irm https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.ps1 | iex
 ```
 
-Pick a Nuke from the menu. The first run fetches CMake, the VS Build Tools, OIDN 2.1.0 and
-the OptiX and CUDA headers if missing (10-20 min). Without the headers (offline) the plugin
-builds without OptiX.
+Pick a Nuke from the menu. When the [latest release](https://github.com/JTCHE/NukeCGDenoiser/releases/latest)
+has a prebuilt plugin for that Nuke version (Nuke 17.0, with OIDN and OptiX), the installer
+downloads it: no compiler needed, under a minute. For any other Nuke it builds from source:
+the first run fetches CMake, the VS Build Tools, OIDN 2.1.0 and the OptiX and CUDA headers if
+missing (10-20 min). Without the headers (offline) the plugin builds without OptiX.
 
 No menu, with options (same flags as below):
 
@@ -52,8 +54,9 @@ install.bat -NukePath "C:\Program Files\Nuke16.0v8" -Unattended
 ```
 
 `-NukePath` skips the Nuke picker. `-Unattended` installs the Build Tools without a prompt.
-`-NukeUserDir` installs into another Nuke user folder. `-Branch` (web install) builds another
-branch. `-DependenciesOnly` fetches the dependencies and stops.
+`-NukeUserDir` installs into another Nuke user folder. `-FromSource` builds even when a
+prebuilt plugin exists. `-Branch` (web install) uses another branch. `-DependenciesOnly`
+fetches the dependencies and stops.
 
 Or build by hand with [Visual Studio 2022 or newer](https://visualstudio.microsoft.com/) and
 [CMake 3.10+](https://cmake.org/). **MinGW/GCC does not work**: Nuke ships MSVC import

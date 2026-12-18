@@ -28,6 +28,13 @@ git bash inherits them and then Get-FileHash is not recognized.
 Install checks: `.github/workflows/install-check.yml` (no Nuke: parse + dependency fetch in
 both PowerShells and the web bootstrap) and `src/test/install_check.ps1` (local, needs
 Nuke: fresh clone, install into a throwaway user folder, headless denoise per denoiser).
+Run it four ways before a release: clone and `-Web`, each with and without `-FromSource`.
+
+Prebuilt: install.ps1 first downloads `nuke-denoiser-nuke<major.minor>-windows.zip` from the
+latest GitHub release (the staged plugin folder, OIDN DLLs bundled, OptiX on) and builds
+only when there is none or with `-FromSource`. A release: merge to main, then in a fresh clone
+of main `src/release/package_windows.ps1 -NukeRoot <Nuke>`, then
+`gh release create v<x.y.z> -R JTCHE/NukeCGDenoiser <zip>`. One zip per Nuke major.minor.
 
 On macOS: `./install.sh [--nuke-path /Applications/Nuke17.1v2/Nuke17.1v2.app]`. It needs the
 Xcode Command Line Tools and CMake, fetches OIDN 2.3.3 (2.1.0 has no arm64 build) and stages
@@ -99,6 +106,7 @@ orchestration of `renderStripe`. Everything else has exactly one owner:
 | `src/test/test_optix.cpp` | Standalone OptiX check (`--target optix_test`, needs an NVIDIA GPU) |
 | `src/test/profile_frames.py` | Per-frame and per-stage timing of a Read → Denoiser → Write render |
 | `src/test/install_check.ps1` | Fresh-clone install + headless denoise, see Build and install |
+| `src/release/package_windows.ps1` | Builds the Windows release zip for one Nuke version |
 
 Rules when adding code:
 

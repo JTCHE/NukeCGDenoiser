@@ -1,8 +1,10 @@
 <#
 Nuke Denoiser - Build & Install
-Detects installed Nuke SDKs, bootstraps CMake / VS Build Tools (2022 or newer) /
-OIDN 2.1.0 if missing, builds Denoiser.dll from source, and stages the plugin into
-~/.nuke/nuke-denoiser/ (or $NUKE_PATH). Idempotent: safe to run multiple times.
+Detects installed Nuke SDKs and installs the prebuilt plugin from the latest GitHub
+release when it has one for that Nuke version. Otherwise (or with -FromSource) it
+bootstraps CMake / VS Build Tools (2022 or newer) / OIDN 2.1.0 if missing and builds
+Denoiser.dll from source. Stages the plugin into ~/.nuke/nuke-denoiser/ (or $NUKE_PATH).
+Idempotent: safe to run multiple times.
 #>
 param(
     [string]$NukePath,
@@ -12,7 +14,9 @@ param(
     # Download and unpack the build dependencies, then stop. Used by the CI check.
     [switch]$DependenciesOnly,
     # Nuke user folder to install into. Default: the first existing NUKE_PATH folder, else ~/.nuke.
-    [string]$NukeUserDir
+    [string]$NukeUserDir,
+    # Build from source even when the latest release has a prebuilt plugin for this Nuke.
+    [switch]$FromSource
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,7 +71,7 @@ if (-not $MyInvocation.MyCommand.Path -or -not (Test-Path (Join-Path (Split-Path
     $installer = Get-ChildItem -Path $sourceRoot -Directory | ForEach-Object { Join-Path $_.FullName 'install.ps1' } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $installer) { throw "install.ps1 not found in the $Branch download." }
-    & $installer -NukePath $NukePath -Unattended:$Unattended -DependenciesOnly:$DependenciesOnly -NukeUserDir $NukeUserDir
+    & $installer -NukePath $NukePath -Unattended:$Unattended -DependenciesOnly:$DependenciesOnly -NukeUserDir $NukeUserDir -FromSource:$FromSource
     return
 }
 
@@ -93,6 +97,9 @@ $CMakeVersion = '3.29.3'
 $CMakeDir     = Join-Path $DepsDir 'cmake'
 
 $PluginFolder = 'nuke-denoiser'
+# Release assets are named nuke-denoiser-nuke<major.minor>-windows.zip and hold the
+# staged plugin folder (src/release/package_windows.ps1 makes them).
+$ReleaseDownloadUrl = 'https://github.com/JTCHE/NukeCGDenoiser/releases/latest/download'
 $BlockStart   = '# --- nuke-denoiser START ---'
 $BlockEnd     = '# --- nuke-denoiser END ---'
 
@@ -338,6 +345,39 @@ function Copy-Replacing {
     }
 }
 
+# Downloads and unpacks the prebuilt plugin for a Nuke version from the latest release.
+# Returns the unpacked plugin folder, or $null when there is none (other Nuke version, offline).
+function Get-PrebuiltPlugin {
+    param([string]$NukeVersion)
+    $asset    = "nuke-denoiser-nuke$NukeVersion-windows.zip"
+    $unpacked = Join-Path $env:TEMP "nuke-denoiser-prebuilt-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    $zipPath  = "$unpacked.zip"
+    try {
+        Invoke-WebRequest "$ReleaseDownloadUrl/$asset" -OutFile $zipPath
+    } catch {
+        Write-Host "No prebuilt plugin for Nuke $NukeVersion ($($_.Exception.Message)): building from source."
+        return $null
+    }
+    Expand-Zip -ZipPath $zipPath -Destination $unpacked
+    $folder = Join-Path $unpacked $PluginFolder
+    if (-not (Test-Path (Join-Path $folder 'denoiser.dll'))) {
+        Write-Host "The release asset $asset has no $PluginFolder\denoiser.dll: building from source."
+        return $null
+    }
+    return $folder
+}
+
+# Copies every file of a folder tree, keeping its layout, through Copy-Replacing.
+function Copy-FolderReplacing {
+    param([string]$Source, [string]$Destination)
+    $Source = (Get-Item -Path $Source).FullName
+    foreach ($file in Get-ChildItem -Path $Source -Recurse -File) {
+        $target = Join-Path $Destination $file.FullName.Substring($Source.Length).TrimStart('\')
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+        Copy-Replacing -Source $file.FullName -Destination $target
+    }
+}
+
 # --- Nuke user dir + init.py patching (ported from the old install.py) ---
 function Find-NukeUserDir {
     if ($NukeUserDir) { return $NukeUserDir }
@@ -422,6 +462,23 @@ if ($DependenciesOnly) {
 
 $nukeSdk = Select-NukeSdk -NukePathParam $NukePath
 Write-Host "Nuke SDK       : $nukeSdk"
+
+$nukeVersion = if ((Split-Path -Leaf $nukeSdk) -match 'Nuke(\d+\.\d+)') { $Matches[1] } else { '' }
+if (-not $FromSource -and $nukeVersion) {
+    $prebuilt = Get-PrebuiltPlugin -NukeVersion $nukeVersion
+    if ($prebuilt) {
+        $nukeUserDir = Find-NukeUserDir
+        $dst = Join-Path $nukeUserDir $PluginFolder
+        Write-Host "Prebuilt       : latest release, Nuke $nukeVersion"
+        Write-Host "Installing prebuilt plugin into $dst..."
+        Copy-FolderReplacing -Source $prebuilt -Destination $dst
+        Write-Host 'Patching init.py...'
+        Update-InitPy -InitPyPath (Join-Path $nukeUserDir 'init.py')
+        Write-Host ''
+        Write-Host 'Installation complete. Restart Nuke to apply changes.'
+        return
+    }
+}
 
 $cmakeExe = Get-CMakeExe
 Write-Host "CMake          : $cmakeExe"
