@@ -14,6 +14,14 @@ endif()
 
 message("Looking at OIDN_ROOT ${OIDN_ROOT}")
 
+# find_path/find_library cache their result: drop it when OIDN_ROOT points elsewhere, so a
+# reconfigure with another OIDN version does not keep the old headers and library.
+if(NOT "${OIDN_ROOT}" STREQUAL "${OpenImageDenoise_ROOT_USED}")
+  unset(OpenImageDenoise_INCLUDE_DIR CACHE)
+  unset(OpenImageDenoise_LIBRARY CACHE)
+  set(OpenImageDenoise_ROOT_USED "${OIDN_ROOT}" CACHE INTERNAL "OIDN_ROOT of the cached OIDN paths")
+endif()
+
 find_path(
   OpenImageDenoise_INCLUDE_DIR
   NAMES OpenImageDenoise/oidn.hpp

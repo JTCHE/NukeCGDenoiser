@@ -22,6 +22,8 @@ param(
     [string]$Repository = 'https://github.com/JTCHE/NukeCGDenoiser',
     [switch]$Web,
     [switch]$FromSource,
+    # Passed to install.ps1 -OidnVersion (source builds), e.g. 2.1.0 for the previous OIDN.
+    [string]$OidnVersion,
     [string]$WorkDir = (Join-Path $env:TEMP "nuke-denoiser-install-check-$(Get-Date -Format yyyyMMdd-HHmmss)")
 )
 
@@ -43,6 +45,7 @@ Write-Host "Work folder: $WorkDir"
 
 $installLog = Join-Path $WorkDir 'install.log'
 $fromSourceFlag = if ($FromSource) { ' -FromSource' } else { '' }
+if ($OidnVersion) { $fromSourceFlag += " -OidnVersion $OidnVersion" }
 if ($Web) {
     $rawUrl = ($Repository -replace 'github\.com', 'raw.githubusercontent.com') + "/$Branch/install.ps1"
     $command = "& ([scriptblock]::Create((irm $rawUrl))) -Branch '$Branch' -NukePath '$NukeRoot' -Unattended -NukeUserDir '$nukeUserDir'$fromSourceFlag"
@@ -61,6 +64,7 @@ Report "install with $Shell$(if ($Web) { ' (web one-liner)' })" ($installExitCod
 $installText = Get-Content $installLog -Raw
 if ($FromSource) {
     Report 'built from source with OptiX headers' ($installText -match 'OptiX headers  :' -and $installText -match 'Building\.\.\.')
+    if ($OidnVersion) { Report "built against OIDN $OidnVersion" ($installText -match "OIDN\s+:.*oidn-$([regex]::Escape($OidnVersion))") }
 } else {
     Report 'took the prebuilt release' ($installText -match 'Prebuilt       :' -and $installText -notmatch 'Building\.\.\.')
 }

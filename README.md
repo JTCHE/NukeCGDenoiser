@@ -33,7 +33,7 @@ irm https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.ps1 | ie
 Pick a Nuke from the menu. When the [latest release](https://github.com/JTCHE/NukeCGDenoiser/releases/latest)
 has a prebuilt plugin for that Nuke version (Nuke 17.0, with OIDN and OptiX), the installer
 downloads it: no compiler needed, under a minute. For any other Nuke it builds from source:
-the first run fetches CMake, the VS Build Tools, OIDN 2.1.0 and the OptiX and CUDA headers if
+the first run fetches CMake, the VS Build Tools, OIDN 2.5.1 and the OptiX and CUDA headers if
 missing (10-20 min). Without the headers (offline) the plugin builds without OptiX.
 
 No menu, with options (same flags as below):
@@ -68,11 +68,12 @@ cmake --build build --config Release
 copy build\lib\Release\Denoiser.dll %USERPROFILE%\.nuke\nuke-denoiser\denoiser.dll
 ```
 
-Set `OIDN_ROOT` to the extracted [OIDN 2.1.0 release](https://github.com/RenderKit/oidn/releases/tag/v2.1.0).
+Set `OIDN_ROOT` to the extracted [OIDN 2.1.0 release](https://github.com/RenderKit/oidn/releases/tag/v2.1.0)
+and copy its `bin` DLLs to `nuke-denoiser\oidn\bin`. Newer OIDN needs the renamed runtime that
+`install.ps1` makes (see [Why the OIDN DLLs import renamed modules](#why-the-oidn-dlls-import-renamed-modules)).
 `OPTIX_ROOT` is a checkout of [NVIDIA/optix-dev](https://github.com/NVIDIA/optix-dev) (v9.1.0) and
 `CUDA_HEADERS_ROOT` any folder with `include/cuda.h` (a CUDA toolkit, or the
 `nvidia-cuda-runtime-cu12` wheel). Leave both out to build without OptiX.
-**Do not use a newer OIDN**: see [What's different from the original](#whats-different-from-the-original).
 
 </details>
 
@@ -84,7 +85,7 @@ Needs the Xcode Command Line Tools and CMake (`brew install cmake`). In Terminal
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.sh)"
 ```
 
-Uses OIDN 2.3.3 (2.1.0 has no arm64 build) and adds a **Metal** device for Apple GPUs.
+Uses OIDN 2.5.1 (with its own TBB, next to Nuke's) and adds a **Metal** device for Apple GPUs.
 
 <details>
 <summary>Manual</summary>
@@ -177,19 +178,27 @@ The original plugin could freeze or crash the host machine when used with animat
 
 **Distribution:**
 
-- OIDN 2.1.0 CPU runtime DLLs bundled in `oidn/bin/` — no separate OIDN installation needed
+- OIDN 2.5.1 runtime DLLs (CPU and CUDA) bundled in `oidn/bin/` — no separate OIDN installation needed
 - CUDA device DLL (`OpenImageDenoise_device_cuda.dll`) not bundled due to size; drop it in `oidn/bin/` to enable GPU denoising
 - `install.py` / `install.bat` — one-click installer that copies the plugin and patches `~/.nuke/init.py`
 - `uninstall.py` — clean removal
 
-**Why OIDN 2.1.0 and not newer:**
-OIDN 2.4.x ships with `tbb12.dll` v2022.3, which conflicts with Nuke's own `tbb.dll` v2020.3 when both are in the same process, causing immediate crashes. OIDN 2.1.0's `tbb12.dll` (v2021.10) is compatible with Nuke's TBB version.
+#### Why the OIDN DLLs import renamed modules
+
+Windows binds a DLL import to a module already loaded under the same name. Nuke 17.0 loads its
+own `msvcp140.dll` (14.36) and `tbb12.dll` (2021.13) at start, so OIDN would run on those.
+OIDN 2.2 and newer is built with Visual Studio 17.10+, whose `std::mutex` crashes inside an
+older `msvcp140.dll` (null read in `oidnNewDevice`): that, not TBB, is what crashed newer OIDN
+in Nuke. The installer copies the OIDN DLLs, rewrites their imports to `oidn_cpp.dll`,
+`oidn_vcrt140.dll`, `oidn_vcrt140_1.dll` and `oitbb.dll`, and ships the matching VC++ runtime
+and OIDN's own TBB under those names. OIDN then runs on its own runtime, next to Nuke's.
+`install.ps1 -OidnVersion 2.1.0` still builds the previous version.
 
 ---
 
 ## Known limitations
 
-- **CUDA denoising is experimental.** Requires an NVIDIA GPU and driver 522.06+. Drop `OpenImageDenoise_device_cuda.dll` from the [OIDN 2.1.0 release](https://github.com/RenderKit/oidn/releases/tag/v2.1.0) into `oidn/bin/` to enable it. HIP and SYCL are not supported.
+- **CUDA denoising is experimental.** Requires an NVIDIA GPU and driver 522.06+. The installer bundles `OpenImageDenoise_device_cuda.dll`. HIP and SYCL are not supported.
 - **No Linux installer.** Windows (`install.bat`) and macOS (`install.sh`) only. The C++ source itself is cross-platform.
 - **Inputs must match resolution.** If beauty, albedo, and normal are different sizes, reformat them to match before connecting.
 

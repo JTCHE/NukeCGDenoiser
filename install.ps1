@@ -2,7 +2,7 @@
 Nuke Denoiser - Build & Install
 Detects installed Nuke SDKs and installs the prebuilt plugin from the latest GitHub
 release when it has one for that Nuke version. Otherwise (or with -FromSource) it
-bootstraps CMake / VS Build Tools (2022 or newer) / OIDN 2.1.0 if missing and builds
+bootstraps CMake / VS Build Tools (2022 or newer) / OIDN (2.5.1) if missing and builds
 Denoiser.dll from source. Stages the plugin into ~/.nuke/nuke-denoiser/ (or $NUKE_PATH).
 Idempotent: safe to run multiple times.
 #>
@@ -16,7 +16,9 @@ param(
     # Nuke user folder to install into. Default: the first existing NUKE_PATH folder, else ~/.nuke.
     [string]$NukeUserDir,
     # Build from source even when the latest release has a prebuilt plugin for this Nuke.
-    [switch]$FromSource
+    [switch]$FromSource,
+    # OIDN release to build against. 2.1.0 is the previous, still supported version.
+    [string]$OidnVersion = '2.5.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,7 +73,7 @@ if (-not $MyInvocation.MyCommand.Path -or -not (Test-Path (Join-Path (Split-Path
     $installer = Get-ChildItem -Path $sourceRoot -Directory | ForEach-Object { Join-Path $_.FullName 'install.ps1' } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $installer) { throw "install.ps1 not found in the $Branch download." }
-    & $installer -NukePath $NukePath -Unattended:$Unattended -DependenciesOnly:$DependenciesOnly -NukeUserDir $NukeUserDir -FromSource:$FromSource
+    & $installer -NukePath $NukePath -Unattended:$Unattended -DependenciesOnly:$DependenciesOnly -NukeUserDir $NukeUserDir -FromSource:$FromSource -OidnVersion $OidnVersion
     return
 }
 
@@ -79,7 +81,8 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir  = Join-Path $ScriptDir 'build'
 $DepsDir   = Join-Path $BuildDir 'deps'
 
-$OidnVersion   = '2.1.0'
+. (Join-Path $ScriptDir 'src\install\private_runtime.ps1')
+
 $OidnExtracted = Join-Path $DepsDir "oidn-$OidnVersion.x64.windows"
 $OidnRoot      = Join-Path $DepsDir "oidn-$OidnVersion"
 $OidnUrl       = "https://github.com/RenderKit/oidn/releases/download/v$OidnVersion/oidn-$OidnVersion.x64.windows.zip"
@@ -541,13 +544,17 @@ $nukeSdkMajor = if ((Split-Path -Leaf $nukeSdk) -match 'Nuke(\d+)\.') { $Matches
 Set-Content -Path (Join-Path $dst 'built_for_nuke_version.txt') -Value $nukeSdkMajor -NoNewline
 Copy-Item -Path (Join-Path $ScriptDir 'menu.py') -Destination $dst -Force
 
-$oidnRuntimeDlls = @(
-    'OpenImageDenoise.dll', 'OpenImageDenoise_core.dll', 'OpenImageDenoise_device_cpu.dll',
-    'OpenImageDenoise_device_cuda.dll', 'tbb12.dll', 'tbbbind.dll', 'tbbbind_2_0.dll', 'tbbbind_2_5.dll'
-)
-foreach ($dll in $oidnRuntimeDlls) {
-    $src = Join-Path $oidnRoot "bin\$dll"
-    if (Test-Path $src) { Copy-Replacing -Source $src -Destination (Join-Path $dstOidnBin $dll) }
+# OIDN with its own C++ runtime and TBB under private module names (see private_runtime.ps1).
+$privateRuntime = New-PrivateOidnRuntime -OidnBin (Join-Path $oidnRoot 'bin') `
+    -CrtFolder (Find-CrtRuntimeFolder -VsPath $vs.Path) -Destination (Join-Path $BuildDir "oidn-runtime-$OidnVersion")
+foreach ($dll in Get-ChildItem -Path $privateRuntime -Filter '*.dll') {
+    Copy-Replacing -Source $dll.FullName -Destination (Join-Path $dstOidnBin $dll.Name)
+}
+# Left by installs before the private runtime: unused now, and preloading them would bring
+# a second TBB into Nuke. Renamed aside, not deleted, like files in use.
+foreach ($stale in 'tbb12.dll', 'tbbbind.dll', 'tbbbind_2_0.dll', 'tbbbind_2_5.dll') {
+    $stalePath = Join-Path $dstOidnBin $stale
+    if (Test-Path $stalePath) { Rename-Item -Path $stalePath -NewName "$stale.unused-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 }
 # OIDN and oneTBB are Apache 2.0: their licence texts travel with the DLLs.
 foreach ($licence in Get-ChildItem -Path (Join-Path $oidnRoot 'doc') -Include 'LICENSE.txt', 'third-party-programs*.txt' -Recurse -ErrorAction SilentlyContinue) {

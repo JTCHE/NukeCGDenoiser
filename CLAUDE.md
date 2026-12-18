@@ -1,7 +1,7 @@
 # NukeCGDenoiser
 
 Nuke plugin for Windows and macOS. Spatial + temporal CG denoising via Intel Open Image
-Denoise (OIDN 2.1.0 on Windows, 2.3.3 on macOS), built from source against whatever Nuke SDK
+Denoise (OIDN 2.5.1), built from source against whatever Nuke SDK
 is installed.
 
 ## Build and install
@@ -37,10 +37,13 @@ of main `src/release/package_windows.ps1 -NukeRoot <Nuke>`, then
 `gh release create v<x.y.z> -R JTCHE/NukeCGDenoiser <zip>`. One zip per Nuke major.minor.
 
 On macOS: `./install.sh [--nuke-path /Applications/Nuke17.1v2/Nuke17.1v2.app]`. It needs the
-Xcode Command Line Tools and CMake, fetches OIDN 2.3.3 (2.1.0 has no arm64 build) and stages
-`denoiser.dylib` plus `oidn/lib/`. It does not stage OIDN's `libtbb`: OIDN resolves
-`@rpath/libtbb.12.dylib` to Nuke's own copy. Never pick an OIDN whose TBB is newer than the
-`libtbb.12.*.dylib` in Nuke's `Contents/MacOS`.
+Xcode Command Line Tools and CMake, fetches OIDN 2.5.1 (`OIDN_VERSION=2.3.3` for the previous)
+and stages `denoiser.dylib` plus `oidn/lib/`. OIDN's own libtbb is staged as
+`libtbb_oidn.12.dylib` (install_name_tool -id/-change, ad-hoc re-signed): Nuke loads its
+older `libtbb.12.dylib` first (12.13 vs OIDN 2.5.1's 12.19); oidnBenchmark's CPU device failed
+to load on Nuke's copy in one test, so the two stay apart. Headless Nuke on the
+Mac has no licence over SSH; `mac_oidn_harness`-style checks (load Nuke's libtbb, then OIDN
+through the C API) are the remote proof.
 
 Both installers also run from the web (`irm ... | iex`, `bash -c "$(curl ...)"`): with no repo
 next to the script, they download `main` into the temp folder and run that copy.
@@ -62,8 +65,13 @@ Two hard constraints, both non-obvious:
 
 - **Visual Studio 2022 generator only.** MinGW/GCC cannot link the MSVC `.lib` import
   libraries Nuke ships.
-- **OIDN 2.1.0 exactly.** 2.4.x ships TBB v2022.3, which collides with Nuke's v2020.3 and
-  crashes on startup.
+- **OIDN DLLs on a private runtime.** Nuke loads msvcp140 14.36 and tbb12 2021.13 first, and
+  Windows binds imports by module name. OIDN 2.2+ (VS 17.10+) crashes in an old msvcp140's
+  `mtx_do_lock` (constexpr std::mutex), from `oidnNewDevice`. TBB was never the cause: Nuke
+  17's tbb12 exports everything OIDN 2.5.1 imports. `src/install/private_runtime.ps1` rewrites
+  the OIDN imports to `oidn_cpp.dll`, `oidn_vcrt140*.dll`, `oitbb.dll` and ships those files
+  (VS CRT redist 14.40+, OIDN's own tbb12). New names must not be longer than the old ones.
+  `-OidnVersion 2.1.0` is the fallback.
 
 OptiX device (Windows, optional): add `-DOPTIX_ROOT=<OptiX SDK or a clone of
 github.com/NVIDIA/optix-dev> -DCUDA_HEADERS_ROOT=<folder with include/cuda.h>`. Headers
@@ -277,7 +285,7 @@ OptiX stays in the list on builds without it and falls back to OIDN on the GPU.
 - **Inputs must match resolution.** Reformat beauty/albedo/normal to match first.
 - **Temporal costs 2N+1 full-res fetches per frame.** Radius 3 is 7×. Compounds with the
   lack of tiling — peak memory scales with the window.
-- **TBB version lock.** See the OIDN 2.1.0 constraint above.
+- **OIDN runtime.** See the private runtime note above.
 
 ## Debugging
 
