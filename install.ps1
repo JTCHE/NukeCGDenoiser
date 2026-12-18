@@ -359,6 +359,14 @@ function Update-InitPy {
         $lines = @('import nuke')
     }
 
+    # Already patched and no legacy lines: leave the user's file as it is.
+    $expectedBlock = @($BlockStart, "nuke.pluginAddPath('./nuke-denoiser')", $BlockEnd) -join "`n"
+    $text = $lines -join "`n"
+    if ($text.Contains($expectedBlock) -and $text -notmatch 'oidn-2\.1\.0') {
+        Write-Host "  Already patched: $InitPyPath"
+        return
+    }
+
     # Remove legacy OIDN pre-loading block and old pluginAddPath/nuke.load lines
     $afterLegacy = New-Object System.Collections.Generic.List[string]
     $skipOidnBlock = $false
@@ -394,7 +402,8 @@ function Update-InitPy {
     $final.Add("nuke.pluginAddPath('./nuke-denoiser')")
     $final.Add($BlockEnd)
 
-    Set-Content -Path $InitPyPath -Value $final -Encoding UTF8
+    # UTF-8 without a byte order mark in both PowerShells (5.1's -Encoding UTF8 adds one).
+    [System.IO.File]::WriteAllLines($InitPyPath, $final, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "  Patched: $InitPyPath"
 }
 
