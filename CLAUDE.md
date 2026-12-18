@@ -16,7 +16,16 @@ caches CMake / VS2022 Build Tools / OIDN if missing, builds, and stages into
 to fetch Build Tools; ~1 min after that.
 
 Pass `-NukePath "C:\Program Files\NukeX.Yvz"` to skip the SDK picker, `-Unattended` to
-install Build Tools without prompting.
+install Build Tools without prompting. `-NukeUserDir` installs elsewhere (tests),
+`-DependenciesOnly` fetches CMake, OIDN and the OptiX/CUDA headers and stops (CI),
+`-Branch` picks the branch a web install downloads. The installer also fetches the OptiX
+headers (NVIDIA/optix-dev tag) and `cuda.h` (CUDA runtime wheel, SHA-256 pinned); never
+commit them (NVIDIA SDK licence). Zips unpack with `tar.exe`, never `Expand-Archive`:
+Windows PowerShell 5.1 started from PowerShell 7 loads 7's Archive module and fails.
+
+Install checks: `.github/workflows/install-check.yml` (no Nuke: parse + dependency fetch in
+both PowerShells and the web bootstrap) and `src/test/install_check.ps1` (local, needs
+Nuke: fresh clone, install into a throwaway user folder, headless denoise per denoiser).
 
 On macOS: `./install.sh [--nuke-path /Applications/Nuke17.1v2/Nuke17.1v2.app]`. It needs the
 Xcode Command Line Tools and CMake, fetches OIDN 2.3.3 (2.1.0 has no arm64 build) and stages
@@ -73,12 +82,21 @@ orchestration of `renderStripe`. Everything else has exactly one owner:
 | `src/core/channel_io.*` | Channel ↔ buffer transfer, and the channel-ordering rule |
 | `src/core/temporal.*` | Temporal accumulation. Pure — no DDImage, OIDN or Win32 |
 | `src/core/oidn_device.*` | The shared OIDN device, its lock, and the device fallback order |
+| `src/core/oidn_session.*` | OIDN buffers and filters kept between frames, rebuilt on a key change |
+| `src/core/idle_timer.*` | Frees a session's GPU memory after 30 s idle (Windows threadpool timer) |
+| `src/core/stage_timer.*` | `DENOISER_PROFILE=1` per-stage timing lines on stderr |
 | `src/core/cuda_driver.*` | `nvcuda.dll` loaded at run time (OptiX only) |
 | `src/core/optix_context.*` | The shared OptiX context and its lock |
 | `src/core/optix_denoiser.*` | OptiX denoise over plain buffers: AOV / temporal AOV model, tiling. No DDImage |
+| `src/core/optix_session.*` | OptiX denoiser, state, scratch and device buffers kept between frames |
+| `src/core/optix_resources.h` | OptiX/CUDA error checks and the device buffer |
+| `src/core/pinned_memory.*` | Pooled pinned host buffers for the OptiX copies |
+| `src/denoiser_oidn.cpp` | Nuke glue of the OIDN devices |
 | `src/denoiser_optix.cpp` | Nuke glue of the OptiX device |
 | `src/test/test_temporal.cpp` | Standalone assertions over `core/temporal` |
 | `src/test/test_optix.cpp` | Standalone OptiX check (`--target optix_test`, needs an NVIDIA GPU) |
+| `src/test/profile_frames.py` | Per-frame and per-stage timing of a Read → Denoiser → Write render |
+| `src/test/install_check.ps1` | Fresh-clone install + headless denoise, see Build and install |
 
 Rules when adding code:
 
@@ -182,7 +200,7 @@ reads off the end — a heap out-of-bounds that corrupts allocator state rather 
 faulting, so Nuke dies later somewhere unrelated. This shipped for a long time and made
 batch rendering crash roughly 60% of the time.
 
-`writeChannelFromBuffer()` in `denoiser.cpp` is the only sanctioned way to move pixels
+`writeChannelFromBuffer()` in `core/channel_io` is the only sanctioned way to move pixels
 from a format-sized buffer into a plane. Use it.
 
 ## Channel ordering
@@ -207,8 +225,18 @@ pass (OIDN works 3 channels at a time; OptiX denoises it in the same pass); all 
 layers pass through untouched.
 
 **OptiX rows run top-down.** Nuke buffers are bottom-up; the OptiX network is not
-flip-invariant, so `renderOptix()` flips every buffer (and the flow's y) first. With the
-flip the output is identical to Houdini's `idenoise -d optix`; without it, RMS 2e-4 off.
+flip-invariant, so `renderOptix()` packs every buffer top-down straight from Nuke
+(`RowOrder::TopDown`, flow y negated) and unpacks the same way. With that the output is
+identical to Houdini's `idenoise -d optix`; bottom-up rows are RMS 2e-4 off.
+
+**Sessions.** Denoiser setup (OptiX create + setup, OIDN buffers + filter commit) costs more
+than the denoise, so `optix_session` and `oidn_session` keep it between frames and rebuild
+only when the key (size, guides, model, quality, memory limit, device) changes. One
+session per library, serialised by its lock; a chained upstream Denoiser never deadlocks
+because pixels are fetched before the lock is taken. After 30 s idle both free their GPU
+memory (UHD: about 1.6 GB OptiX, 1.2 GB OIDN), so a renderer sharing the GPU gets it back.
+Warm 1920x804 RGBA + guides on an RTX 3080: OptiX upload + invoke + download 23 ms;
+profile with `DENOISER_PROFILE=1` and `src/test/profile_frames.py`.
 
 **Auto-detect:** `autoDetectAOVs()` fills the albedo/normal/motion pickers from renderer
 AOV names, only while a knob is still untouched. Dispatched from `knob_changed()` on
@@ -216,9 +244,15 @@ AOV names, only while a knob is still untouched. Dispatched from `knob_changed()
 values from `_validate()` was tried and rejected; Nuke logs "Setting knob values from
 validate is not supported".
 
+**Knobs: Denoiser (OIDN | OptiX) and Device (CPU | GPU).** Script names `denoiser` and
+`compute_device`; Device is greyed out for OptiX. Scripts saved with the old single
+`device` knob (CPU, CUDA, Metal, OptiX) load through `Obsolete_knob("device", Tcl)`, which
+sets the two knobs; old and new builds give bit-identical output for each value. Python
+`node["device"].setValue()` does nothing now; `node.knob("device").fromScript()` maps.
+OptiX stays in the list on builds without it and falls back to OIDN on the GPU.
+
 **Device fallback:** if the requested device fails, `device::ensure()` tries the other GPUs
-(macOS: Metal, then CUDA), then CPU; the knob is set to the device in use, with a warning.
-"CUDA" stays in the macOS device list so scripts saved on Windows still load.
+(macOS: Metal, then CUDA), then CPU, with a warning on the node. The knob is left as set.
 
 ## Known limitations
 
@@ -250,4 +284,5 @@ logic and go looking for an out-of-bounds write. Check the coordinate-space sect
 first. `/fsanitize=address` on the plugin names the line immediately; guessing does not.
 
 **Thread safety:** all access to the shared device goes through `core/oidn_device.h` and
-requires holding a `device::Lock`.
+requires holding a `device::Lock`. The OIDN session lock is taken first, the device lock
+inside it, never the other way round.
