@@ -314,6 +314,9 @@ function Get-OptixHeaders {
 # can rename it: the open Nuke keeps the renamed copy, the next start loads the new one.
 function Copy-Replacing {
     param([string]$Source, [string]$Destination)
+    # Same bytes already there: nothing to replace, nothing to rename.
+    if ((Test-Path $Destination) -and
+        (Get-FileHash -Path $Source).Hash -eq (Get-FileHash -Path $Destination).Hash) { return }
     try {
         Copy-Item -Path $Source -Destination $Destination -Force
     } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
