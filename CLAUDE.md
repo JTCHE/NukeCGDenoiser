@@ -47,6 +47,14 @@ Two hard constraints, both non-obvious:
 - **OIDN 2.1.0 exactly.** 2.4.x ships TBB v2022.3, which collides with Nuke's v2020.3 and
   crashes on startup.
 
+OptiX device (Windows, optional): add `-DOPTIX_ROOT=<OptiX SDK or a clone of
+github.com/NVIDIA/optix-dev> -DCUDA_HEADERS_ROOT=<folder with include/cuda.h>`. Headers
+only, no CUDA toolkit: `cuda.h` comes from the `nvidia-cuda-runtime-cu12` pip wheel, the
+denoiser itself ships in the NVIDIA driver (`nvoptix.dll`), and `nvcuda.dll` is loaded at
+run time. Without both paths CMake prints "OptiX device: off" and builds the rest.
+Never use `std::mutex` in code Nuke loads: built with VS 17.10+ it crashes against the
+older `msvcp140.dll` Nuke has already loaded (the OptiX code uses SRWLOCK for this reason).
+
 ### Uninstall
 
 ```bash
@@ -65,7 +73,12 @@ orchestration of `renderStripe`. Everything else has exactly one owner:
 | `src/core/channel_io.*` | Channel ↔ buffer transfer, and the channel-ordering rule |
 | `src/core/temporal.*` | Temporal accumulation. Pure — no DDImage, OIDN or Win32 |
 | `src/core/oidn_device.*` | The shared OIDN device, its lock, and the device fallback order |
+| `src/core/cuda_driver.*` | `nvcuda.dll` loaded at run time (OptiX only) |
+| `src/core/optix_context.*` | The shared OptiX context and its lock |
+| `src/core/optix_denoiser.*` | OptiX denoise over plain buffers: AOV / temporal AOV model, tiling. No DDImage |
+| `src/denoiser_optix.cpp` | Nuke glue of the OptiX device |
 | `src/test/test_temporal.cpp` | Standalone assertions over `core/temporal` |
+| `src/test/test_optix.cpp` | Standalone OptiX check (`--target optix_test`, needs an NVIDIA GPU) |
 
 Rules when adding code:
 
@@ -120,11 +133,16 @@ Three things will waste an hour if you do not know them:
 **The one design decision everything follows from: the temporal stage is stateless per
 frame.** Frames t±N are pulled on demand; nothing is carried between `renderStripe` calls.
 
-This rules out OIDN 3's and OptiX's native temporal modes, which need the previous
-*denoised* frame and so require strict ascending frame order. Nuke does not promise that —
+This rules out OIDN 3's and OptiX's native temporal modes as the default: they need the
+previous *denoised* frame and so require strict ascending frame order. Nuke does not promise that —
 it scrubs backwards, renders out of order, and re-evaluates on knob changes. A node
 carrying that state gives different pixels depending on how you reached the frame. Being
 stateless also lets us use *future* frames, which the real-time models cannot.
+
+The OptiX device runs this same stage, then OptiX spatially. Its knob "OptiX temporal
+model" switches to OptiX's own temporal model instead, kept stateless by re-denoising the
+chain t-N..t every frame (past frames only). Suite radius 3: accumulation + OptiX 0.0203,
+native chain 0.0320, OIDN 0.0259.
 
 Pipeline: warp t±N onto t using t's motion vectors → clamp each warped sample into the
 local 3×3 colour range of t → average → hand to the spatial denoiser.
@@ -185,7 +203,12 @@ Before this was fixed, albedo and normal reached OIDN with R and B swapped. Sile
 2 disables the matching layer picker and reads `RGB` directly.
 
 **Output:** beauty denoised into RGB, original layer preserved; alpha denoised in its own
-pass (OIDN works 3 channels at a time); all other layers pass through untouched.
+pass (OIDN works 3 channels at a time; OptiX denoises it in the same pass); all other
+layers pass through untouched.
+
+**OptiX rows run top-down.** Nuke buffers are bottom-up; the OptiX network is not
+flip-invariant, so `renderOptix()` flips every buffer (and the flow's y) first. With the
+flip the output is identical to Houdini's `idenoise -d optix`; without it, RMS 2e-4 off.
 
 **Auto-detect:** `autoDetectAOVs()` fills the albedo/normal/motion pickers from renderer
 AOV names, only while a knob is still untouched. Dispatched from `knob_changed()` on
@@ -199,7 +222,7 @@ validate is not supported".
 
 ## Known limitations
 
-- **CUDA needs driver 522.06+.** No HIP or SYCL.
+- **CUDA needs driver 522.06+.** No HIP or SYCL. OptiX headers 9.1 need an R590+ driver.
 - **OIDN buffers are device-only; never call `getData()` on them.** Default
   `newBuffer()` storage on CUDA is managed memory, and on Windows the CPU may not touch
   managed memory while any kernel runs on the GPU. With several Denoisers rendering at
