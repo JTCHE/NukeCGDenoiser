@@ -549,6 +549,10 @@ foreach ($dll in $oidnRuntimeDlls) {
     $src = Join-Path $oidnRoot "bin\$dll"
     if (Test-Path $src) { Copy-Replacing -Source $src -Destination (Join-Path $dstOidnBin $dll) }
 }
+# OIDN and oneTBB are Apache 2.0: their licence texts travel with the DLLs.
+foreach ($licence in Get-ChildItem -Path (Join-Path $oidnRoot 'doc') -Include 'LICENSE.txt', 'third-party-programs*.txt' -Recurse -ErrorAction SilentlyContinue) {
+    Copy-Replacing -Source $licence.FullName -Destination (Join-Path $dst "oidn\$($licence.Name)")
+}
 
 Write-Host 'Patching init.py...'
 Update-InitPy -InitPyPath (Join-Path $nukeUserDir 'init.py')

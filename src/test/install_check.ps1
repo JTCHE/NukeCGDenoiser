@@ -25,7 +25,9 @@ param(
     [string]$WorkDir = (Join-Path $env:TEMP "nuke-denoiser-install-check-$(Get-Date -Format yyyyMMdd-HHmmss)")
 )
 
-$ErrorActionPreference = 'Stop'
+# Not Stop: Windows PowerShell turns a child's stderr line (install, Nuke) into a
+# terminating error. Every step reports PASS or FAIL instead.
+$ErrorActionPreference = 'Continue'
 $failures = 0
 function Report {
     param([string]$Name, [bool]$Passed, [string]$Detail = '')
@@ -53,8 +55,9 @@ if ($Web) {
     $command = "& '$(Join-Path $repositoryDir 'install.ps1')' -NukePath '$NukeRoot' -Unattended -NukeUserDir '$nukeUserDir'$fromSourceFlag"
     & $Shell -NoProfile -ExecutionPolicy Bypass -Command $command *> $installLog
 }
+$installExitCode = $LASTEXITCODE
 $installed = Test-Path (Join-Path $nukeUserDir 'nuke-denoiser\denoiser.dll')
-Report "install with $Shell$(if ($Web) { ' (web one-liner)' })" ($LASTEXITCODE -eq 0 -and $installed) "log: $installLog"
+Report "install with $Shell$(if ($Web) { ' (web one-liner)' })" ($installExitCode -eq 0 -and $installed) "log: $installLog"
 $installText = Get-Content $installLog -Raw
 if ($FromSource) {
     Report 'built from source with OptiX headers' ($installText -match 'OptiX headers  :' -and $installText -match 'Building\.\.\.')
