@@ -163,4 +163,26 @@ void TemporalAccumulator::finish(float* out) const
 	}
 }
 
+void previousToCurrentFlow(const float* motion, int motionChannels, size_t pixelCount,
+                           const TemporalParams& params, float* flow)
+{
+	const bool hasBackward = motionChannels >= kMaxMotionChannels;
+	const float verticalSign = params.flipV ? -1.f : 1.f;
+	for (size_t pixel = 0; pixel < pixelCount; pixel++)
+	{
+		const float* vector = motion + pixel * motionChannels;
+		float horizontal = vector[0];
+		float vertical = vector[1];
+		// Same zero-padding rule as addFrame(): an empty back half is not data.
+		if (hasBackward && (vector[2] != 0.f || vector[3] != 0.f))
+		{
+			horizontal = -vector[2];
+			vertical = -vector[3];
+		}
+		const bool finite = std::isfinite(horizontal) && std::isfinite(vertical);
+		flow[pixel * 2 + 0] = finite ? horizontal * params.mvScale : 0.f;
+		flow[pixel * 2 + 1] = finite ? vertical * params.mvScale * verticalSign : 0.f;
+	}
+}
+
 } // namespace denoiser

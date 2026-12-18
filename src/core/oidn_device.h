@@ -45,6 +45,10 @@ bool ensure(int deviceType, int numThreads, bool affinity);
 // fallback happened. -1 when no device is live.
 int activeType();
 
+// Counts device creations, so buffers and filters made on an older device are
+// recognised and rebuilt. Caller must hold a Lock.
+unsigned generation();
+
 // Caller must hold a Lock.
 oidn::DeviceRef& ref();
 

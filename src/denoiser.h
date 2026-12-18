@@ -9,6 +9,8 @@
 //   core/channel_io.h    channel <-> buffer transfer and ordering
 //   core/temporal.h      motion-compensated accumulation (pure, unit-tested)
 //   core/oidn_device.h   the shared OIDN device and its lock
+//   core/oidn_session.h  OIDN filters and buffers kept between frames
+//   core/optix_*.h       the OptiX context and denoiser (Windows)
 
 #include <DDImage/PlanarIop.h>
 #include <DDImage/Interest.h>
@@ -16,6 +18,7 @@
 #include <DDImage/Knobs.h>
 #include <DDImage/Knob.h>
 #include <DDImage/DDMath.h>
+#include <OpenImageDenoise/oidn.hpp>
 
 #include <vector>
 
@@ -67,7 +70,8 @@ private:
 
 	float m_maxMem;
 
-	int m_deviceType;
+	int m_denoiser;      // OIDN or OptiX
+	int m_computeDevice; // CPU or GPU, OIDN only
 	int m_numThreads;
 	int m_numRuns;
 	int m_quality;
@@ -78,6 +82,8 @@ private:
 	int m_temporalRadius;
 	float m_temporalStrength;
 	float m_mvScale;
+	// OptiX only: its own temporal model instead of the host accumulation.
+	bool m_bOptixNativeTemporal;
 
 	ChannelSet m_beautyChannels;
 	ChannelSet m_albedoChannels;
@@ -112,4 +118,27 @@ private:
 	// Runs the temporal stage over `colorBuf` in place. No-op when inactive.
 	void applyTemporal(float *colorBuf, const Box &format,
 					   unsigned int width, unsigned int height);
+
+	// True when the Denoiser knob is on OptiX.
+	bool optixSelected() const;
+	// The OIDN device index (device::name) the knobs ask for.
+	int oidnDeviceType() const;
+	// The OIDN quality the Quality knob asks for.
+	oidn::Quality oidnQuality() const;
+	// Enables the knobs that mean something for the chosen denoiser and device.
+	void updateDeviceKnobs();
+	// The 4th channel of the beauty layer, or Chan_Black when it has none.
+	Channel beautyAlphaChannel() const;
+	// Copies the plane's channels not in `written` from input 0 (the passthrough layers).
+	void copyInputToPlane(ImagePlane &plane, const ChannelSet &written);
+
+	// Runs the temporal stage over the RGB of a width*height*4 buffer in place.
+	void accumulateColor(float *color, int channels, const Box &format, unsigned int width, unsigned int height);
+
+	// The OptiX device path (denoiser_optix.cpp). Returns false only when OptiX
+	// cannot start, so the caller falls back to OIDN; real errors are reported here.
+	bool renderOptix(ImagePlane &plane);
+
+	// The OIDN path (denoiser_oidn.cpp), on the device the knobs ask for.
+	void renderOidn(ImagePlane &plane);
 };

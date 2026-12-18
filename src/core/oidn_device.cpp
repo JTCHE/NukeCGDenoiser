@@ -29,6 +29,7 @@ pthread_mutex_t g_cs = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 oidn::DeviceRef g_device;
 bool g_ready = false;
 int g_type = -1;
+unsigned g_generation = 0;
 
 // Enum index -> OIDN constant. Index 0 must stay CPU: it is the fallback target.
 const OIDNDeviceType kDeviceTypes[] = {
@@ -90,6 +91,7 @@ const char* name(int deviceType)
 int count() { return kNumDeviceTypes; }
 
 int activeType() { return g_type; }
+unsigned generation() { return g_generation; }
 oidn::DeviceRef& ref() { return g_device; }
 
 void release()
@@ -149,6 +151,7 @@ bool ensure(int deviceType, int numThreads, bool affinity)
 
 			g_type = tryType;
 			g_ready = true;
+			g_generation++;
 
 			if (tryType != deviceType)
 				std::cerr << "[Denoiser] " << name(deviceType) << " unavailable - fell back to "

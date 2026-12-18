@@ -8,27 +8,39 @@
 
 - **Windows 10/11 x64** or **macOS** (Apple Silicon or Intel)
 - **Nuke 16+** (tested on 16.0v8 on Windows, 17.1v2 on macOS arm64)
-- **CUDA** drivers for Nvidia GPUs on Windows (**Optional**, defaults to CPU denoising)
+- **NVIDIA driver** on Windows (**Optional**, defaults to CPU denoising): OIDN on the GPU uses CUDA,
+  the OptiX denoiser ships in the driver itself
 - macOS: **Xcode Command Line Tools** and **CMake** (`brew install cmake`)
 
 ---
 
 ## Install
 
-Close Nuke first. The installer builds the plugin against your Nuke, copies it to
+Close Nuke first. The installer installs the plugin for your Nuke, copies it to
 `~/.nuke/nuke-denoiser/`, adds a `pluginAddPath` entry to `~/.nuke/init.py` and removes
 entries from older installs. It is safe to run again. Restart Nuke when it is done.
+If Nuke is still open, the files it holds are renamed aside (`*.in-use-<time>`) and the
+new ones load at the next start; delete the renamed copies after that.
 
 ### Windows
 
-In PowerShell:
+In PowerShell (Windows PowerShell 5.1 or PowerShell 7):
 
 ```powershell
 irm https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.ps1 | iex
 ```
 
-Pick a Nuke from the menu. The first run fetches CMake, the VS Build Tools and OIDN 2.1.0
-if missing (10-20 min).
+Pick a Nuke from the menu. When the [latest release](https://github.com/JTCHE/NukeCGDenoiser/releases/latest)
+has a prebuilt plugin for that Nuke version (Nuke 17.0, with OIDN and OptiX), the installer
+downloads it: no compiler needed, under a minute. For any other Nuke it builds from source:
+the first run fetches CMake, the VS Build Tools, OIDN 2.1.0 and the OptiX and CUDA headers if
+missing (10-20 min). Without the headers (offline) the plugin builds without OptiX.
+
+No menu, with options (same flags as below):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/JTCHE/NukeCGDenoiser/main/install.ps1))) -NukePath "C:\Program Files\Nuke16.0v8" -Unattended
+```
 
 <details>
 <summary>Manual</summary>
@@ -42,18 +54,24 @@ install.bat -NukePath "C:\Program Files\Nuke16.0v8" -Unattended
 ```
 
 `-NukePath` skips the Nuke picker. `-Unattended` installs the Build Tools without a prompt.
+`-NukeUserDir` installs into another Nuke user folder. `-FromSource` builds even when a
+prebuilt plugin exists. `-Branch` (web install) uses another branch. `-DependenciesOnly`
+fetches the dependencies and stops.
 
 Or build by hand with [Visual Studio 2022 or newer](https://visualstudio.microsoft.com/) and
 [CMake 3.10+](https://cmake.org/). **MinGW/GCC does not work**: Nuke ships MSVC import
 libraries that GCC cannot link.
 
 ```bat
-cmake -B build -G "Visual Studio 17 2022" -DOIDN_ROOT="c:/bin/oidn-2.1.0" -DCMAKE_PREFIX_PATH="C:/Program Files/Nuke16.0v8"
+cmake -B build -G "Visual Studio 17 2022" -DOIDN_ROOT="c:/bin/oidn-2.1.0" -DCMAKE_PREFIX_PATH="C:/Program Files/Nuke16.0v8" -DOPTIX_ROOT="c:/bin/optix-dev" -DCUDA_HEADERS_ROOT="c:/bin/cuda-headers"
 cmake --build build --config Release
 copy build\lib\Release\Denoiser.dll %USERPROFILE%\.nuke\nuke-denoiser\denoiser.dll
 ```
 
 Set `OIDN_ROOT` to the extracted [OIDN 2.1.0 release](https://github.com/RenderKit/oidn/releases/tag/v2.1.0).
+`OPTIX_ROOT` is a checkout of [NVIDIA/optix-dev](https://github.com/NVIDIA/optix-dev) (v9.1.0) and
+`CUDA_HEADERS_ROOT` any folder with `include/cuda.h` (a CUDA toolkit, or the
+`nvidia-cuda-runtime-cu12` wheel). Leave both out to build without OptiX.
 **Do not use a newer OIDN**: see [What's different from the original](#whats-different-from-the-original).
 
 </details>
@@ -124,13 +142,14 @@ When albedo or normal inputs are connected, the corresponding layer picker knobs
 
 ### Alpha denoising
 
-Enable the alpha checkbox (A) in the **Beauty layer** knob to also denoise the alpha channel. Alpha is denoised in a separate pass since OIDN processes 3 channels at a time.
+Enable the alpha checkbox (A) in the **Beauty layer** knob to also denoise the alpha channel. OIDN denoises alpha in a separate pass since it processes 3 channels at a time; OptiX denoises it with the colour.
 
 ### Properties
 
 | Knob                           | Description                                                                                                                            |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Device Type                    | **CPU** (default), **CUDA**, or **Metal** (macOS only). If the GPU is not available: CUDA → Metal → CPU (Windows: CUDA → CPU)       |
+| Denoiser                       | **OIDN** (default) or **OptiX** (NVIDIA GPUs, Windows). OptiX always runs on the GPU; where it cannot start, OIDN on the GPU is used  |
+| Device                         | Where OIDN runs: **CPU** (default) or **GPU** (CUDA; Metal on macOS). If the GPU is not available: Metal → CUDA → CPU                   |
 | Quality                        | **Balanced** (default) or **High**                                                                                                     |
 | HDR                            | Enable for high-dynamic-range input (recommended)                                                                                      |
 | Enable thread affinity         | Pins OIDN threads to hardware threads for performance                                                                                  |
@@ -138,6 +157,10 @@ Enable the alpha checkbox (A) in the **Beauty layer** knob to also denoise the a
 | Number of runs                 | Feed the image through the filter N times                                                                                              |
 | Beauty / Albedo / Normal layer | Select which layer from the input EXR to use for each role. Albedo and Normal are disabled when their inputs are connected             |
 | Prefilter Auxiliary Passes     | Tells OIDN to prefilter noisy albedo/normal before using them for guidance. Leave unchecked if your auxiliary passes are already clean |
+
+Scripts saved with the older single **Device Type** knob (CPU, CUDA, Metal, OptiX) load with the
+same settings. In Python, set `denoiser` and `compute_device`; `node.knob("device").fromScript("CUDA")`
+still maps an old value.
 
 ---
 

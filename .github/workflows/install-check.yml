@@ -1,0 +1,65 @@
+# Checks the Windows installer without Nuke: it parses in both PowerShells and
+# fetches and unpacks every dependency (CMake, OIDN, OptiX and CUDA headers).
+# Building the plugin needs a Nuke install, so that part stays a local test.
+name: install-check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # Windows PowerShell 5.1 started from PowerShell 7, as install.bat runs from a
+  # PowerShell 7 terminal: the case that broke Expand-Archive.
+  windows-powershell-from-pwsh:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch dependencies
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DependenciesOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in 'build/deps/oidn-2.1.0/include/OpenImageDenoise/oidn.hpp',
+                            'build/deps/optix-dev-9.1.0/include/optix.h',
+                            'build/deps/cuda-headers/include/cuda.h') {
+            if (-not (Test-Path $file)) { throw "missing $file" }
+          }
+
+  # Windows PowerShell 5.1 started from git bash (or any non-PowerShell parent) that
+  # inherited PowerShell 7's module path: 5.1 loads 7's Utility module and
+  # Get-FileHash is not recognized.
+  windows-powershell-leaked-module-path:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Save the PowerShell 7 module path
+        shell: pwsh
+        run: '"LEAKED_MODULE_PATH=$env:PSModulePath" >> $env:GITHUB_ENV'
+      - name: Fetch dependencies from bash with that module path
+        shell: bash
+        run: |
+          # Fails if the runner no longer reproduces the leak, so this job keeps testing it.
+          PSModulePath="$LEAKED_MODULE_PATH" powershell -NoProfile -Command '$first = (Get-Module -ListAvailable Microsoft.PowerShell.Utility | Select-Object -First 1).Path; if ($first -match "WindowsPowerShell") { exit 1 }'
+          PSModulePath="$LEAKED_MODULE_PATH" powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DependenciesOnly
+          test -f build/deps/optix-dev-9.1.0/include/optix.h
+
+  powershell-7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch dependencies
+        shell: pwsh
+        run: ./install.ps1 -DependenciesOnly
+
+  # The README one-liner path: no repo on disk, the script downloads this branch.
+  web-bootstrap:
+    if: github.event_name == 'push' && github.repository == 'JTCHE/NukeCGDenoiser'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.ps1 as a downloaded script block
+        shell: powershell
+        run: |
+          $script = [scriptblock]::Create((Get-Content -Raw install.ps1))
+          Set-Location $env:RUNNER_TEMP
+          & $script -Branch $env:GITHUB_REF_NAME -DependenciesOnly

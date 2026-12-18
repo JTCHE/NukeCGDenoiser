@@ -1,26 +1,77 @@
 <#
 Nuke Denoiser - Build & Install
-Detects installed Nuke SDKs, bootstraps CMake / VS Build Tools (2022 or newer) /
-OIDN 2.1.0 if missing, builds Denoiser.dll from source, and stages the plugin into
-~/.nuke/nuke-denoiser/ (or $NUKE_PATH). Idempotent: safe to run multiple times.
+Detects installed Nuke SDKs and installs the prebuilt plugin from the latest GitHub
+release when it has one for that Nuke version. Otherwise (or with -FromSource) it
+bootstraps CMake / VS Build Tools (2022 or newer) / OIDN 2.1.0 if missing and builds
+Denoiser.dll from source. Stages the plugin into ~/.nuke/nuke-denoiser/ (or $NUKE_PATH).
+Idempotent: safe to run multiple times.
 #>
 param(
     [string]$NukePath,
-    [switch]$Unattended
+    [switch]$Unattended,
+    # Branch fetched when run from the web (irm | iex), e.g. to test one before it is merged.
+    [string]$Branch = 'main',
+    # Download and unpack the build dependencies, then stop. Used by the CI check.
+    [switch]$DependenciesOnly,
+    # Nuke user folder to install into. Default: the first existing NUKE_PATH folder, else ~/.nuke.
+    [string]$NukeUserDir,
+    # Build from source even when the latest release has a prebuilt plugin for this Nuke.
+    [switch]$FromSource
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+# Windows PowerShell 5.1 started from a shell that PowerShell 7 set up inherits 7's module
+# folders first and loads 7's modules, which break on .NET Framework (Expand-Archive: "Cannot
+# find an overload for ExtractToDirectory"; Get-FileHash: not recognized). Keep 5.1's own
+# folders and reload its Utility module.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $env:PSModulePath = ($env:PSModulePath -split ';' |
+        Where-Object { $_ -and $_ -notmatch '\\PowerShell\\' -and $_ -notmatch 'microsoft\.powershell_' }) -join ';'
+    Get-Module | Where-Object { $_.Path -match '\\PowerShell\\|microsoft\.powershell_' } | Remove-Module -Force
+    Import-Module Microsoft.PowerShell.Utility -Force
+}
+
+# Unpacks a zip with tar.exe (part of Windows 10 1803+), else .NET. Not Expand-Archive:
+# Windows PowerShell 5.1 started from PowerShell 7 inherits its module path, loads the
+# PowerShell 7 Archive module and fails with "Cannot find an overload for ExtractToDirectory".
+function Expand-Zip {
+    param([string]$ZipPath, [string]$Destination)
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path $tar) {
+        & $tar -xf $ZipPath -C $Destination
+        if ($LASTEXITCODE -eq 0) { return }
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $target = Join-Path $Destination $entry.FullName
+            if ($entry.FullName.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $target | Out-Null; continue }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
 # Piped from the web (`irm ... | iex`): there is no repo next to it. Check for a repo file,
 # not only for a script path: iex inside a script reports the caller's path.
 # Fetch the repo into %TEMP% and run its copy. Windows cleans %TEMP%; a re-run soon after reuses the build cache.
 if (-not $MyInvocation.MyCommand.Path -or -not (Test-Path (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'CMakeLists.txt'))) {
-    $sourceRoot = Join-Path $env:TEMP 'nuke-denoiser-source'
-    $zipPath    = Join-Path $env:TEMP 'NukeCGDenoiser-main.zip'
-    Invoke-WebRequest 'https://github.com/JTCHE/NukeCGDenoiser/archive/refs/heads/main.zip' -OutFile $zipPath
-    Expand-Archive -Path $zipPath -DestinationPath $sourceRoot -Force
-    & (Join-Path $sourceRoot 'NukeCGDenoiser-main\install.ps1') -NukePath $NukePath -Unattended:$Unattended
+    $safeBranch = $Branch -replace '[^A-Za-z0-9._-]', '-'
+    $sourceRoot = Join-Path $env:TEMP "nuke-denoiser-source-$safeBranch"
+    $zipPath    = Join-Path $env:TEMP "NukeCGDenoiser-$safeBranch.zip"
+    Invoke-WebRequest "https://github.com/JTCHE/NukeCGDenoiser/archive/refs/heads/$Branch.zip" -OutFile $zipPath
+    Expand-Zip -ZipPath $zipPath -Destination $sourceRoot
+    # GitHub names the top folder after the repo and the branch; find it instead of guessing.
+    $installer = Get-ChildItem -Path $sourceRoot -Directory | ForEach-Object { Join-Path $_.FullName 'install.ps1' } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $installer) { throw "install.ps1 not found in the $Branch download." }
+    & $installer -NukePath $NukePath -Unattended:$Unattended -DependenciesOnly:$DependenciesOnly -NukeUserDir $NukeUserDir -FromSource:$FromSource
     return
 }
 
@@ -33,10 +84,22 @@ $OidnExtracted = Join-Path $DepsDir "oidn-$OidnVersion.x64.windows"
 $OidnRoot      = Join-Path $DepsDir "oidn-$OidnVersion"
 $OidnUrl       = "https://github.com/RenderKit/oidn/releases/download/v$OidnVersion/oidn-$OidnVersion.x64.windows.zip"
 
+# OptiX device headers: downloaded, never committed (NVIDIA SDK licence). OptiX itself
+# ships in the NVIDIA driver. cuda.h comes from NVIDIA's CUDA runtime wheel on PyPI.
+$OptixVersion     = '9.1.0'
+$OptixRoot        = Join-Path $DepsDir "optix-dev-$OptixVersion"
+$OptixUrl         = "https://github.com/NVIDIA/optix-dev/archive/refs/tags/v$OptixVersion.zip"
+$CudaHeadersRoot  = Join-Path $DepsDir 'cuda-headers'
+$CudaWheelUrl     = 'https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl'
+$CudaWheelSha256  = '8E018AF8FA02363876860388BD10CCB89EB9AB8FB0AA749AAF58430A9F7C4891'
+
 $CMakeVersion = '3.29.3'
 $CMakeDir     = Join-Path $DepsDir 'cmake'
 
 $PluginFolder = 'nuke-denoiser'
+# Release assets are named nuke-denoiser-nuke<major.minor>-windows.zip and hold the
+# staged plugin folder (src/release/package_windows.ps1 makes them).
+$ReleaseDownloadUrl = 'https://github.com/JTCHE/NukeCGDenoiser/releases/latest/download'
 $BlockStart   = '# --- nuke-denoiser START ---'
 $BlockEnd     = '# --- nuke-denoiser END ---'
 
@@ -112,7 +175,7 @@ function Get-CMakeExe {
     $zipPath = Join-Path $DepsDir "cmake-$CMakeVersion-windows-x86_64.zip"
     $url = "https://github.com/Kitware/CMake/releases/download/v$CMakeVersion/cmake-$CMakeVersion-windows-x86_64.zip"
     Invoke-WebRequest -Uri $url -OutFile $zipPath
-    Expand-Archive -Path $zipPath -DestinationPath $CMakeDir -Force
+    Expand-Zip -ZipPath $zipPath -Destination $CMakeDir
 
     $exe = Get-ChildItem -Path $CMakeDir -Recurse -Filter 'cmake.exe' | Select-Object -First 1
     if (-not $exe) { throw 'Failed to extract portable CMake.' }
@@ -221,7 +284,7 @@ function Get-OidnRoot {
     New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
     $zipPath = Join-Path $DepsDir "oidn-$OidnVersion.x64.windows.zip"
     Invoke-WebRequest -Uri $OidnUrl -OutFile $zipPath
-    Expand-Archive -Path $zipPath -DestinationPath $DepsDir -Force
+    Expand-Zip -ZipPath $zipPath -Destination $DepsDir
 
     if (Test-Path $OidnRoot) { Remove-Item -Recurse -Force $OidnRoot }
     Rename-Item -Path $OidnExtracted -NewName (Split-Path -Leaf $OidnRoot)
@@ -232,8 +295,92 @@ function Get-OidnRoot {
     return $OidnRoot
 }
 
+# --- OptiX device headers (optional: without them the build has no OptiX device) ---
+# Returns @{ Optix; Cuda } include roots, or $null when a download fails.
+function Get-OptixHeaders {
+    try {
+        if (-not (Test-Path (Join-Path $OptixRoot 'include\optix.h'))) {
+            Write-Host "Downloading OptiX $OptixVersion headers..."
+            New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
+            $zipPath = Join-Path $DepsDir "optix-dev-$OptixVersion.zip"
+            Invoke-WebRequest -Uri $OptixUrl -OutFile $zipPath
+            Expand-Zip -ZipPath $zipPath -Destination $DepsDir
+            if (-not (Test-Path (Join-Path $OptixRoot 'include\optix.h'))) { throw "optix.h not found in $OptixRoot" }
+        }
+        if (-not (Test-Path (Join-Path $CudaHeadersRoot 'include\cuda.h'))) {
+            Write-Host 'Downloading CUDA driver headers...'
+            New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
+            $wheelPath = Join-Path $DepsDir 'nvidia_cuda_runtime_cu12.whl'
+            Invoke-WebRequest -Uri $CudaWheelUrl -OutFile $wheelPath
+            $hash = (Get-FileHash -Path $wheelPath -Algorithm SHA256).Hash
+            if ($hash -ne $CudaWheelSha256) { throw "CUDA header wheel hash mismatch: $hash" }
+            # A wheel is a zip: its headers sit in nvidia\cuda_runtime\include.
+            $wheelDir = Join-Path $DepsDir 'cuda-runtime-wheel'
+            Expand-Zip -ZipPath $wheelPath -Destination $wheelDir
+            New-Item -ItemType Directory -Force -Path $CudaHeadersRoot | Out-Null
+            Copy-Item -Path (Join-Path $wheelDir 'nvidia\cuda_runtime\include') -Destination $CudaHeadersRoot -Recurse -Force
+            if (-not (Test-Path (Join-Path $CudaHeadersRoot 'include\cuda.h'))) { throw "cuda.h not found in $CudaHeadersRoot" }
+        }
+        return @{ Optix = $OptixRoot; Cuda = $CudaHeadersRoot }
+    } catch {
+        Write-Warning "OptiX headers unavailable ($($_.Exception.Message)). Building without the OptiX denoiser."
+        return $null
+    }
+}
+
+# Copies a file over one Nuke may hold open. Windows cannot overwrite a loaded DLL but
+# can rename it: the open Nuke keeps the renamed copy, the next start loads the new one.
+function Copy-Replacing {
+    param([string]$Source, [string]$Destination)
+    # Same bytes already there: nothing to replace, nothing to rename.
+    if ((Test-Path $Destination) -and
+        (Get-FileHash -Path $Source).Hash -eq (Get-FileHash -Path $Destination).Hash) { return }
+    try {
+        Copy-Item -Path $Source -Destination $Destination -Force
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        Rename-Item -Path $Destination -NewName "$(Split-Path -Leaf $Destination).in-use-$stamp"
+        Copy-Item -Path $Source -Destination $Destination -Force
+        Write-Host "  $(Split-Path -Leaf $Destination) was in use (Nuke open): the old copy stays until Nuke restarts."
+    }
+}
+
+# Downloads and unpacks the prebuilt plugin for a Nuke version from the latest release.
+# Returns the unpacked plugin folder, or $null when there is none (other Nuke version, offline).
+function Get-PrebuiltPlugin {
+    param([string]$NukeVersion)
+    $asset    = "nuke-denoiser-nuke$NukeVersion-windows.zip"
+    $unpacked = Join-Path $env:TEMP "nuke-denoiser-prebuilt-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    $zipPath  = "$unpacked.zip"
+    try {
+        Invoke-WebRequest "$ReleaseDownloadUrl/$asset" -OutFile $zipPath
+    } catch {
+        Write-Host "No prebuilt plugin for Nuke $NukeVersion ($($_.Exception.Message)): building from source."
+        return $null
+    }
+    Expand-Zip -ZipPath $zipPath -Destination $unpacked
+    $folder = Join-Path $unpacked $PluginFolder
+    if (-not (Test-Path (Join-Path $folder 'denoiser.dll'))) {
+        Write-Host "The release asset $asset has no $PluginFolder\denoiser.dll: building from source."
+        return $null
+    }
+    return $folder
+}
+
+# Copies every file of a folder tree, keeping its layout, through Copy-Replacing.
+function Copy-FolderReplacing {
+    param([string]$Source, [string]$Destination)
+    $Source = (Get-Item -Path $Source).FullName
+    foreach ($file in Get-ChildItem -Path $Source -Recurse -File) {
+        $target = Join-Path $Destination $file.FullName.Substring($Source.Length).TrimStart('\')
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+        Copy-Replacing -Source $file.FullName -Destination $target
+    }
+}
+
 # --- Nuke user dir + init.py patching (ported from the old install.py) ---
 function Find-NukeUserDir {
+    if ($NukeUserDir) { return $NukeUserDir }
     $nukePathEnv = $env:NUKE_PATH
     if ($nukePathEnv) {
         foreach ($p in $nukePathEnv -split ';') {
@@ -250,6 +397,14 @@ function Update-InitPy {
         $lines = @(Get-Content -Path $InitPyPath -Encoding UTF8)
     } else {
         $lines = @('import nuke')
+    }
+
+    # Already patched and no legacy lines: leave the user's file as it is.
+    $expectedBlock = @($BlockStart, "nuke.pluginAddPath('./nuke-denoiser')", $BlockEnd) -join "`n"
+    $text = $lines -join "`n"
+    if ($text.Contains($expectedBlock) -and $text -notmatch 'oidn-2\.1\.0') {
+        Write-Host "  Already patched: $InitPyPath"
+        return
     }
 
     # Remove legacy OIDN pre-loading block and old pluginAddPath/nuke.load lines
@@ -287,15 +442,43 @@ function Update-InitPy {
     $final.Add("nuke.pluginAddPath('./nuke-denoiser')")
     $final.Add($BlockEnd)
 
-    Set-Content -Path $InitPyPath -Value $final -Encoding UTF8
+    # UTF-8 without a byte order mark in both PowerShells (5.1's -Encoding UTF8 adds one).
+    [System.IO.File]::WriteAllLines($InitPyPath, $final, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "  Patched: $InitPyPath"
 }
 
 # --- Main ---
 Write-Host '=== Nuke Denoiser: Build & Install ==='
 
+if ($DependenciesOnly) {
+    Write-Host "CMake          : $(Get-CMakeExe)"
+    Write-Host "OIDN           : $(Get-OidnRoot)"
+    $headers = Get-OptixHeaders
+    if (-not $headers) { throw 'OptiX headers could not be fetched.' }
+    Write-Host "OptiX headers  : $($headers.Optix)"
+    Write-Host "CUDA headers   : $($headers.Cuda)"
+    return
+}
+
 $nukeSdk = Select-NukeSdk -NukePathParam $NukePath
 Write-Host "Nuke SDK       : $nukeSdk"
+
+$nukeVersion = if ((Split-Path -Leaf $nukeSdk) -match 'Nuke(\d+\.\d+)') { $Matches[1] } else { '' }
+if (-not $FromSource -and $nukeVersion) {
+    $prebuilt = Get-PrebuiltPlugin -NukeVersion $nukeVersion
+    if ($prebuilt) {
+        $nukeUserDir = Find-NukeUserDir
+        $dst = Join-Path $nukeUserDir $PluginFolder
+        Write-Host "Prebuilt       : latest release, Nuke $nukeVersion"
+        Write-Host "Installing prebuilt plugin into $dst..."
+        Copy-FolderReplacing -Source $prebuilt -Destination $dst
+        Write-Host 'Patching init.py...'
+        Update-InitPy -InitPyPath (Join-Path $nukeUserDir 'init.py')
+        Write-Host ''
+        Write-Host 'Installation complete. Restart Nuke to apply changes.'
+        return
+    }
+}
 
 $cmakeExe = Get-CMakeExe
 Write-Host "CMake          : $cmakeExe"
@@ -309,11 +492,18 @@ Write-Host "VS Build Tools : $($vs.Path) (v$($vs.Major))"
 $oidnRoot = Get-OidnRoot
 Write-Host "OIDN           : $oidnRoot"
 
+$optixArguments = @()
+$headers = Get-OptixHeaders
+if ($headers) {
+    $optixArguments = @("-DOPTIX_ROOT=$($headers.Optix)", "-DCUDA_HEADERS_ROOT=$($headers.Cuda)")
+    Write-Host "OptiX headers  : $($headers.Optix)"
+}
+
 $generator = Get-VsGenerator -CMakeExe $cmakeExe -Major $vs.Major
 if ($generator) {
     Write-Host "Generator      : $generator"
     Write-Host 'Configuring...'
-    & $cmakeExe -B $BuildDir -G $generator -DCMAKE_GENERATOR_INSTANCE="$($vs.Path)" -DOIDN_ROOT="$oidnRoot" -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
+    & $cmakeExe -B $BuildDir -G $generator -DCMAKE_GENERATOR_INSTANCE="$($vs.Path)" -DOIDN_ROOT="$oidnRoot" @optixArguments -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
     if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
     Write-Host 'Building...'
@@ -327,7 +517,7 @@ if ($generator) {
     Write-Host 'Generator      : NMake Makefiles (no Visual Studio generator for this VS in this CMake)'
     Import-VcVars -VsPath $vs.Path
     Write-Host 'Configuring...'
-    & $cmakeExe -B $nmakeDir -G 'NMake Makefiles' -DCMAKE_BUILD_TYPE=Release -DOIDN_ROOT="$oidnRoot" -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
+    & $cmakeExe -B $nmakeDir -G 'NMake Makefiles' -DCMAKE_BUILD_TYPE=Release -DOIDN_ROOT="$oidnRoot" @optixArguments -UNuke_DIR -DCMAKE_PREFIX_PATH="$nukeSdk" $ScriptDir
     if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
     Write-Host 'Building...'
@@ -344,7 +534,7 @@ $dstOidnBin = Join-Path $dst 'oidn\bin'
 New-Item -ItemType Directory -Force -Path $dstOidnBin | Out-Null
 
 Write-Host "Staging plugin into $dst..."
-Copy-Item -Path $builtDll -Destination (Join-Path $dst 'denoiser.dll') -Force
+Copy-Replacing -Source $builtDll -Destination (Join-Path $dst 'denoiser.dll')
 Copy-Item -Path (Join-Path $ScriptDir 'init.py') -Destination $dst -Force
 
 $nukeSdkMajor = if ((Split-Path -Leaf $nukeSdk) -match 'Nuke(\d+)\.') { $Matches[1] } else { '' }
@@ -357,7 +547,7 @@ $oidnRuntimeDlls = @(
 )
 foreach ($dll in $oidnRuntimeDlls) {
     $src = Join-Path $oidnRoot "bin\$dll"
-    if (Test-Path $src) { Copy-Item -Path $src -Destination $dstOidnBin -Force }
+    if (Test-Path $src) { Copy-Replacing -Source $src -Destination (Join-Path $dstOidnBin $dll) }
 }
 
 Write-Host 'Patching init.py...'
