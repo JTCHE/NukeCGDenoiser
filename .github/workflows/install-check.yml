@@ -38,6 +38,8 @@ jobs:
       - name: Fetch dependencies from bash with that module path
         shell: bash
         run: |
+          # Fails if the runner no longer reproduces the leak, so this job keeps testing it.
+          PSModulePath="$LEAKED_MODULE_PATH" powershell -NoProfile -Command '$first = (Get-Module -ListAvailable Microsoft.PowerShell.Utility | Select-Object -First 1).Path; if ($first -match "WindowsPowerShell") { exit 1 }'
           PSModulePath="$LEAKED_MODULE_PATH" powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DependenciesOnly
           test -f build/deps/optix-dev-9.1.0/include/optix.h
 
