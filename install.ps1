@@ -67,7 +67,7 @@ if (-not $MyInvocation.MyCommand.Path -or -not (Test-Path (Join-Path (Split-Path
     $safeBranch = $Branch -replace '[^A-Za-z0-9._-]', '-'
     $sourceRoot = Join-Path $env:TEMP "nuke-denoiser-source-$safeBranch"
     $zipPath    = Join-Path $env:TEMP "NukeCGDenoiser-$safeBranch.zip"
-    Invoke-WebRequest "https://github.com/JTCHE/NukeCGDenoiser/archive/refs/heads/$Branch.zip" -OutFile $zipPath
+    Invoke-WebRequest "https://github.com/JTCHE/NukeCGDenoiser/archive/$Branch.zip" -OutFile $zipPath
     Expand-Zip -ZipPath $zipPath -Destination $sourceRoot
     # GitHub names the top folder after the repo and the branch; find it instead of guessing.
     $installer = Get-ChildItem -Path $sourceRoot -Directory | ForEach-Object { Join-Path $_.FullName 'install.ps1' } |
